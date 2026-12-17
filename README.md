@@ -4,10 +4,23 @@ Kodforge is a Claude Code plugin for taking a Markdown requirement or Jira issue
 
 ## Install and use
 
-Requires Git, an existing repository with a base commit, Node.js 18+ on PATH, and a current Claude Code release supporting exec-form hooks and the bundled review skills. In Claude Code:
+Requires Git, an existing repository with a base commit, Node.js 18+ on PATH, and a current Claude Code release supporting exec-form hooks and the bundled review skills.
+
+In Claude Code, add the marketplace directly from GitHub (no clone needed):
+
+```text
+/plugin marketplace add zeeshah24/kodforge
+```
+
+Once the `v0.1.0` tag is published, use `/plugin marketplace add zeeshah24/kodforge#v0.1.0` to pin that release. To install from an existing local checkout instead:
 
 ```text
 /plugin marketplace add <path-to-kodforge-checkout>
+```
+
+Then install and use Kodforge:
+
+```text
 /plugin install kodforge@kodforge-dev
 /reload-plugins
 /kodforge:feature docs/requirements/my-feature.md
@@ -113,3 +126,7 @@ Update via Claude Code's plugin manager then run `/reload-plugins` or restart. A
 | Usage missing | Check CLAUDE_CONFIG_DIR and whether this checkout has persisted transcripts. |
 
 Script acceptance: `node test/smoke.js`. Plugin manifests: `claude plugin validate .`.
+
+## License
+
+Kodforge is licensed under the [Apache License 2.0](LICENSE).
