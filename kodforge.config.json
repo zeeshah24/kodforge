@@ -1,0 +1,90 @@
+{
+  "models": {
+    "explore": "haiku",
+    "analyse": "opus",
+    "plan": "opus",
+    "tests": "sonnet",
+    "implement": "sonnet",
+    "implementEscalation": "opus",
+    "review": "opus",
+    "report": "sonnet"
+  },
+  "escalateAfterFailedLoops": 3,
+  "governance": {
+    "enforceActivity": true,
+    "requireCommands": true,
+    "skipRefactorBelowLines": 120,
+    "refactor": "auto",
+    "securityReview": "always",
+    "securityPaths": [
+      "**/auth/**",
+      "**/*auth*",
+      "**/security/**",
+      "**/*.csproj",
+      "**/package.json",
+      "**/appsettings*.json",
+      "**/*.env*",
+      "**/Dockerfile",
+      "**/.github/workflows/**"
+    ],
+    "skippable": [
+      "clarify",
+      "refactor",
+      "run",
+      "docs"
+    ],
+    "fastTrackSkips": [
+      "clarify",
+      "refactor",
+      "docs"
+    ],
+    "maxClarifyQuestions": 4,
+    "lightClarifyWhenPreexistingAtLeast": 0.5,
+    "simplifyMaxReviewers": 2
+  },
+  "pricing": {
+    "currency": "USD",
+    "asOf": "2026-12-17",
+    "note": "Anthropic API list prices: https://platform.claude.com/docs/en/about-claude/pricing. Family matches assume Opus 5.5, Sonnet 5.5, Haiku 5.5 (up to 100k tokens) and Fable 5.2. Older versions, larger Haiku prompts, provider-specific discounts and bundled access can differ.",
+    "perMillionTokens": {
+      "opus": {
+        "input": 4,
+        "output": 20,
+        "cacheRead": 0.2,
+        "cacheWrite5m": 5,
+        "cacheWrite1h": 8
+      },
+      "sonnet": {
+        "input": 2,
+        "output": 10,
+        "cacheRead": 0.1,
+        "cacheWrite5m": 2.5,
+        "cacheWrite1h": 4
+      },
+      "haiku": {
+        "input": 0.1,
+        "output": 0.5,
+        "cacheRead": 0.01,
+        "cacheWrite5m": 0.125,
+        "cacheWrite1h": 0.2
+      },
+      "fable": {
+        "input": 8,
+        "output": 40,
+        "cacheRead": 0.2,
+        "cacheWrite5m": 10,
+        "cacheWrite1h": 16
+      }
+    }
+  },
+  "dependencyPolicy": {
+    "enabled": true,
+    "registryPattern": "codeartifact",
+    "approved": {
+      "npm": [],
+      "pip": [],
+      "nuget": []
+    },
+    "hint": "Authenticate to your company's CodeArtifact repository using its approved login instructions and configure it as the effective default registry."
+  }
+}

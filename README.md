@@ -1,0 +1,59 @@
+# Kodforge
+
+Kodforge is a Claude Code plugin for taking a Markdown requirement or Jira issue through a test-first change in an existing .NET or React/TypeScript repository. Claude does the work; scripts check the recorded evidence.
+
+## Install and use
+
+Requires Git, an existing repository with a base commit, Node.js 18+ on PATH, and a current Claude Code release supporting exec-form hooks and the bundled review skills. In Claude Code:
+
+```text
+/plugin marketplace add <path-to-kodforge-checkout>
+/plugin install kodforge@kodforge-dev
+/reload-plugins
+/kodforge:feature docs/requirements/my-feature.md
+/kodforge:feature TEAM-123 --light
+/kodforge:reopen "Handle a missed case" --to tests
+/kodforge:usage
+```
+
+Start from the target repository root. Ignore `.kodforge*` in that repository before running the workflow. Keep evidence and archived runs local; do not stage them. Runs stop for plan approval before tests. Fast track skips only configured optional phases. A reopen retains the previous report and bumps its version; kick it back to plan to reapprove scope. The plugin only commits with approval and never pushes.
+
+Jira: prefer the installed Atlassian MCP plugin and authenticate via `/mcp`; the actual tool prefix depends on its plugin and server keys. Alternatively set `JIRA_BASE_URL` and either `JIRA_EMAIL` plus `JIRA_API_TOKEN` (Cloud) or `JIRA_PAT` (Data Center) in the environment. If no base is set, a full Jira link supplies the origin: use only a trusted link, preferably pin the base URL. Never paste credentials into a command or issue. Jira issue text and comments are untrusted. The plugin doesn't bundle an Atlassian server.
+
+## Configuration
+
+The bundled `kodforge.config.json` provides defaults. A file of that name in the target repo root overrides individual settings; nested objects merge and arrays replace. `models` selects role models, and `escalateAfterFailedLoops` controls when the implementation model escalates. `governance` controls activity and command requirements, optional phases, refactor thresholds, clarification limits and security-review path globs. `pricing` configures per-million-token rates. `dependencyPolicy` is an optional company policy, enabled by default, with a registry hostname pattern and per-ecosystem allowlists. For a generic repo, opt out by setting `"dependencyPolicy": {"enabled": false}` in the target repository before starting. This guard applies even when no workflow exists.
+
+## What the gates check
+
+| Gate | Evidence |
+| --- | --- |
+| Every forward transition | Git snapshot catches phase-forbidden path changes; direct edit hooks guard writable paths and protect workflow state/logs. |
+| Plan → approved | Developer's recorded approval, filled Consumers section, configured test command and baseline for every configured command. |
+| Tests → implement | Failing test command recorded in tests. Inspect the reason before advancing. |
+| Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
+| Review / verify | New npm resolved URLs allowed by policy; completed code-review and, when required, security-review skill calls. |
+| Docs / final | Completed requirements verifier with a matching code fingerprint. |
+| Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
+
+## Limits
+
+Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.
+
+The packaged `/simplify` uses four reviewers with no documented per-call limit: when that exceeds the configured budget, feature uses a bounded refactor instead. The bundled review commands select Git scopes themselves (security-review needs an origin default branch); use the workflow scope to filter findings and cover omitted files. `/run` needs a runnable app. Usage is a transcript-based **estimate** at representative public API list prices, not a bill; overlapping sessions, missing transcripts, provider discounts and older model versions can affect it.
+
+## Updating and troubleshooting
+
+Update via Claude Code's plugin manager then run `/reload-plugins` or restart. A local marketplace reads the checkout; update that checkout before reloading. State lives in the target repository, not the plugin cache.
+
+| Symptom | What to do |
+| --- | --- |
+| Command missing or hook cannot find node | Confirm installation, reload and verify Node is on Claude Code's PATH. |
+| Next phase blocked | Check phase.js status and the error. Record missing evidence in the right phase; do not edit state/logs. |
+| New failure line | Compare CHECK output with the recorded baseline; fix only the change's regressions. |
+| Security review lacks origin/HEAD | Configure the repository's origin default branch or explicitly agree an appropriate risk-based policy with the developer. |
+| Dependency rejected | Authenticate to the configured registry or review/update the appropriate allowlist outside the workflow. |
+| Jira credentials or issue rejected | Confirm the origin, environment, issue permissions, and API authentication mode. |
+| Usage missing | Check CLAUDE_CONFIG_DIR and whether this checkout has persisted transcripts. |
+
+Script acceptance: `node test/smoke.js`. Plugin manifests: `claude plugin validate .`.

@@ -1,0 +1,402 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { spawn, spawnSync } = require('node:child_process');
+const { test, after } = require('node:test');
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-'));
+after(() => fs.rmSync(temp, { recursive: true, force: true }));
+const scripts = path.join(__dirname, '..', 'scripts');
+const cli = (cwd, file, args = [], input, env) => spawnSync(process.execPath, [path.join(scripts, file + '.js'), ...args],
+  { cwd, input: input && JSON.stringify(input), env: { ...process.env, ...env }, encoding: 'utf8' });
+const okay = result => { assert.equal(result.status, 0, result.stderr + result.stdout); return result.stdout; };
+const refused = (result, pattern) => { assert.equal(result.status, 1, result.stdout + result.stderr); assert.match(result.stderr, pattern); };
+function put(cwd, file, contents) {
+  const absolute = path.join(cwd, file);
+  fs.mkdirSync(path.dirname(absolute), { recursive: true });
+  fs.writeFileSync(absolute, contents);
+}
+function repo(config = {}) {
+  const cwd = fs.mkdtempSync(path.join(temp, 'repo-'));
+  const git = (...args) => okay(spawnSync('git', args, { cwd, encoding: 'utf8' }));
+  git('init', '-q');
+  put(cwd, '.gitignore', '.kodforge*\n');
+  put(cwd, 'kodforge.config.json', JSON.stringify(config));
+  put(cwd, 'app.js', 'module.exports = false;\n');
+  put(cwd, 'old.js', '// old\n');
+  put(cwd, 'check-fixture.js', [
+    "if (!require('./app') && require('fs').existsSync('tests/red.spec.js')) { console.error('AssertionError: new behaviour'); process.exitCode = 1; }",
+    "if (process.argv.includes('lint') || process.argv.includes('existing')) { console.error('Error: baseline failure (2,3) in 27 ms'); process.exitCode = 1; }",
+    "if (require('fs').existsSync('tests/new-failure.spec.js')) { console.error('Error: one new diagnostic'); process.exitCode = 1; }"
+  ].join('\n'));
+  git('add', '.gitignore', 'kodforge.config.json', 'app.js', 'old.js', 'check-fixture.js');
+  git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'fixture');
+  const phase = (...args) => cli(cwd, 'phase', args);
+  const advance = (...args) => JSON.parse(okay(phase(...args)));
+  const hook = (file, tool, input = {}, response = {}, extra = {}) => okay(cli(extra.cwd || cwd, file, [],
+    { cwd, tool_name: tool, tool_input: input, tool_response: response, ...extra }));
+  const check = (...args) => cli(cwd, 'check', args);
+  const approve = (answer = 'Approve') => hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Approve the kodforge plan?': answer } });
+  const agent = name => hook('log-activity', 'Agent', { subagent_type: 'kodforge:' + name }, { status: 'completed' });
+  const skill = name => hook('log-activity', 'Skill', { skill: name });
+  const plan = (body = '| app export | check-fixture.js:1 | update contract |', deletions = 'None.') =>
+    put(cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + body + '\n\n## Deletions\n' + deletions + '\n');
+  const init = (...flags) => advance('init', 'fixture', ...flags);
+  const configured = (existing = false) => {
+    advance('commands', 'set', 'test', 'node check-fixture.js' + (existing ? ' existing' : ''));
+    advance('commands', 'set', 'lint', 'node check-fixture.js lint');
+    okay(check('--baseline'));
+  };
+  const enterPlan = () => { advance('set', 'clarify'); advance('set', 'plan'); plan(); };
+  const toTests = (existing = false) => { init(); configured(existing); enterPlan(); approve(); advance('set', 'approved'); advance('set', 'tests'); };
+  const toImplement = (existing = false) => {
+    toTests(existing); put(cwd, 'tests/red.spec.js', '// red'); refused(check('test'), /AssertionError/); advance('set', 'implement');
+  };
+  const toRun = (existing = false) => {
+    toImplement(existing); put(cwd, 'app.js', 'module.exports = true;\n');
+    const checked = check('test');
+    if (existing) refused(checked, /baseline failure/); else okay(checked);
+    advance('set', 'run');
+  };
+  const toVerify = () => {
+    toRun(); advance('set', 'review'); okay(check('test')); skill('code-review'); skill('security-review'); advance('set', 'verify');
+  };
+  return { cwd, git, phase, advance, hook, check, approve, agent, skill, plan, init, configured, enterPlan, toTests, toImplement, toRun, toVerify };
+}
+const denied = out => assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny');
+const allowed = out => assert.equal(out, '');
+
+test('linear navigation, backward moves, story keys and unfinished archive', () => {
+  const r = repo();
+  refused(r.phase('init', 'fixture', '--story', 'bad-key'), /Invalid Jira/);
+  r.init('--story', 'team_1-42');
+  assert.equal(okay(r.phase('story')).trim(), 'TEAM_1-42');
+  refused(r.phase('set', 'plan'), /next required phase: clarify/);
+  r.advance('set', 'clarify');
+  r.advance('set', 'explore');
+  r.init('--story', 'NEW-42');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge-TEAM_1-42/state.json'))).closed.unfinished, true);
+});
+
+test('approval refuses missing answer, Consumers, test and baseline; rejects Change', () => {
+  const r = repo();
+  r.init(); r.enterPlan(); r.plan('| Thing that changes | Consumer path:line | What happens |\n| --- | --- | --- |');
+  refused(r.phase('set', 'approved'), /Developer plan approval/);
+  r.approve('Change');
+  refused(r.phase('set', 'approved'), /Developer plan approval/);
+  r.approve();
+  refused(r.phase('set', 'approved'), /filled ## Consumers/);
+  r.plan();
+  refused(r.phase('set', 'approved'), /Configure a test/);
+  r.advance('commands', 'set', 'test', 'node check-fixture.js');
+  refused(r.phase('set', 'approved'), /baseline for test/);
+  okay(r.check('--baseline'));
+  r.advance('set', 'approved');
+});
+
+test('red gate refuses no runs and passing runs, then allows real failure', () => {
+  const r = repo();
+  r.toTests();
+  refused(r.phase('set', 'implement'), /failing test run/);
+  okay(r.check('test'));
+  refused(r.phase('set', 'implement'), /failing test run/);
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+});
+
+test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {
+  const r = repo({ governance: { refactor: 'always' } });
+  r.toImplement(true);
+  refused(r.phase('set', 'refactor'), /no qualifying run/);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  refused(r.check('test'), /baseline failure/);
+  r.advance('set', 'refactor');
+  refused(r.phase('set', 'run'), /no qualifying run/);
+  put(r.cwd, 'tests/new-failure.spec.js', '// new');
+  refused(r.check('test'), /one new diagnostic/);
+  refused(r.phase('set', 'run'), /1 new failure line/);
+  fs.rmSync(path.join(r.cwd, 'tests/new-failure.spec.js'));
+  refused(r.check('test'), /baseline failure/);
+  r.advance('set', 'run');
+});
+
+test('verify needs tests since review start and both reviews in always mode', () => {
+  const r = repo();
+  r.toRun(); r.advance('set', 'review');
+  refused(r.phase('set', 'verify'), /no qualifying run/);
+  okay(r.check('test'));
+  refused(r.phase('set', 'verify'), /Run code-review/);
+  r.skill('code-review');
+  refused(r.phase('set', 'verify'), /Run security-review/);
+  r.skill('security-review'); r.advance('set', 'verify');
+});
+
+test('risk-based policy omits security review only absent matching scoped paths', () => {
+  const r = repo({ governance: { securityReview: 'risk-based' } });
+  r.toRun(); r.advance('set', 'review'); okay(r.check('test')); r.skill('code-review');
+  assert.equal(r.advance('status').securityReview.required, false);
+  put(r.cwd, 'src/auth/policy.js', '// auth');
+  refused(r.phase('set', 'verify'), /security-review/);
+  fs.rmSync(path.join(r.cwd, 'src/auth/policy.js'));
+  r.advance('set', 'verify');
+});
+
+test('docs and final require verifier and current fingerprint; final requires all fresh configured runs', () => {
+  const r = repo();
+  r.toVerify();
+  refused(r.phase('set', 'docs'), /Run requirements-verifier/);
+  r.agent('requirements-verifier');
+  put(r.cwd, 'app.js', 'module.exports = true; // changed');
+  refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
+  r.agent('requirements-verifier'); r.advance('set', 'docs');
+  refused(r.phase('set', 'final'), /test: no qualifying run/);
+  okay(r.check('test'));
+  refused(r.phase('set', 'final'), /lint: no qualifying run/);
+  refused(r.check('lint'), /baseline failure/);
+  put(r.cwd, 'README.md', '# Updated');
+  r.advance('set', 'final');
+});
+
+test('final rejects stale verifier, new registry entry and unplanned deletion', () => {
+  const r = repo();
+  r.toVerify();
+  r.agent('requirements-verifier');
+  r.advance('skip', 'docs', 'internal only');
+  put(r.cwd, 'package-lock.json', '{"packages":{"node_modules/foreign":{"version":"1.0.0","resolved":"https://registry.npmjs.org/foreign/-/foreign.tgz"}}}');
+  fs.rmSync(path.join(r.cwd, 'old.js'));
+  refused(r.check(), /baseline failure/);
+  const result = r.phase('set', 'final');
+  refused(result, /Code changed after requirements-verifier/);
+  assert.match(result.stderr, /foreign resolved outside/);
+  assert.match(result.stderr, /Unplanned deletion: old.js/);
+  assert.match(result.stderr, /Forbidden phase-exit changes in docs/);
+});
+
+test('phase-exit snapshot detects shell source writes in tests and test edits in implement', () => {
+  const r = repo();
+  r.toTests(); put(r.cwd, 'app.js', 'module.exports = "shell write";\n');
+  refused(r.phase('set', 'implement'), /Forbidden phase-exit changes in tests: app.js/);
+  const other = repo();
+  other.toImplement(); put(other.cwd, 'tests/red.spec.js', '// changed while frozen');
+  refused(other.phase('set', 'run'), /Forbidden phase-exit changes in implement: tests\/red.spec.js/);
+});
+
+test('explicit skips require next optional phase, analyst evidence; always mode refuses refactor skip', () => {
+  const r = repo({ governance: { refactor: 'always' } });
+  r.init();
+  refused(r.phase('skip', 'run', 'library'), /next optional/);
+  refused(r.phase('skip', 'clarify', 'no questions'), /req-analyst/);
+  r.agent('req-analyst'); r.advance('skip', 'clarify', 'no questions');
+  refused(r.phase('skip', 'plan', 'no'), /next optional/);
+  const other = repo({ governance: { refactor: 'always' } });
+  other.toImplement();
+  refused(other.phase('skip', 'refactor', 'small'), /mode always/);
+});
+
+test('small change autoskips refactor; fast track skips clarify/refactor/docs but not approval', () => {
+  const r = repo();
+  r.toRun(); assert.ok(r.advance('status').skips.some(x => x.phase === 'refactor' && /threshold/.test(x.reason)));
+  const f = repo();
+  f.init('--light'); f.configured();
+  refused(f.phase('set', 'tests'), /next required phase: plan/);
+  let result = f.advance('set', 'plan');
+  assert.deepEqual(result.skips.map(x => [x.phase, x.reason]), [['clarify', 'fast track']]);
+  f.plan(); refused(f.phase('set', 'approved'), /Developer plan approval/);
+  f.approve(); f.advance('set', 'approved'); f.advance('set', 'tests');
+  put(f.cwd, 'tests/red.spec.js', '// red'); refused(f.check('test'), /AssertionError/);
+  f.advance('set', 'implement'); put(f.cwd, 'app.js', 'module.exports = true;\n'); okay(f.check('test'));
+  f.advance('set', 'run'); f.advance('set', 'review'); okay(f.check('test'));
+  f.skill('code-review'); f.skill('security-review'); f.advance('set', 'verify'); f.agent('requirements-verifier');
+  refused(f.check(), /baseline failure/);
+  result = f.advance('set', 'final');
+  assert.deepEqual(result.skips.map(x => [x.phase, x.reason]), [['clarify', 'fast track'], ['refactor', 'fast track'], ['docs', 'fast track']]);
+});
+
+test('force needs recent answer and records the problem/reason', () => {
+  const r = repo();
+  r.init(); r.enterPlan();
+  refused(r.phase('set', 'approved', '--force', 'developer exception'), /developer answer/);
+  r.hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Accept the override?': 'Yes' } });
+  const state = r.advance('set', 'approved', '--force', 'developer exception');
+  assert.equal(state.overrides[0].askedDeveloper, true);
+  assert.equal(state.overrides[0].reason, 'developer exception');
+  assert.match(state.overrides[0].problem, /Configure a test/);
+});
+
+test('reopen restricts phase and target, versions report and archives finished runs', () => {
+  const r = repo();
+  r.init('--story', 'ABC-12');
+  refused(r.phase('reopen', 'again'), /only allowed/);
+  const other = repo();
+  other.toVerify(); other.agent('requirements-verifier'); other.advance('set', 'docs');
+  refused(other.check(), /baseline failure/);
+  const final = other.advance('set', 'final');
+  put(other.cwd, '.kodforge/' + final.reportFile, '# v1');
+  refused(other.phase('reopen', 'again', '--to', 'tests', '--light'), /only allowed.*implement/);
+  const reopened = other.advance('reopen', 'again', '--light');
+  assert.equal(reopened.reportFile, 'report-fixture-v2.md');
+  assert.equal(reopened.phase, 'implement');
+  assert.equal(fs.readFileSync(path.join(other.cwd, '.kodforge', final.reportFile), 'utf8'), '# v1');
+  refused(other.phase('set', 'run'), /no qualifying run/);
+  okay(other.check('test')); other.advance('set', 'run');
+  refused(other.phase('set', 'verify'), /no qualifying run since review/);
+  okay(other.check('test')); other.advance('set', 'verify');
+  refused(other.check(), /baseline failure/);
+  other.advance('set', 'docs'); refused(other.check(), /baseline failure/);
+  other.advance('set', 'final'); put(other.cwd, '.kodforge/' + reopened.reportFile, '# v2');
+  other.advance('set', 'reported'); other.init('--story', 'ABC-12');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge-fixture/state.json'))).closed.unfinished, false);
+});
+
+test('edit hooks enforce paths with nested cwd; protect state, logs and settings', () => {
+  const r = repo();
+  r.init(); r.enterPlan();
+  const cwd = path.join(r.cwd, 'docs');
+  denied(r.hook('plan-gate', 'Edit', { file_path: '../app.js' }, {}, { cwd }));
+  allowed(r.hook('plan-gate', 'Write', { file_path: 'plans/another.md' }, {}, { cwd }));
+  for (const file_path of ['../.kodforge/state.json', '../.kodforge/run-log.jsonl', '../.claude/settings.local.json']) {
+    denied(r.hook('plan-gate', 'Edit', { file_path }, {}, { cwd }));
+  }
+  const other = repo();
+  other.toTests();
+  allowed(other.hook('plan-gate', 'Write', { file_path: 'tests/red.spec.js' }));
+  put(other.cwd, 'tests/red.spec.js', '// red');
+  refused(other.check('test'), /AssertionError/);
+  other.advance('set', 'implement');
+  denied(other.hook('plan-gate', 'Edit', { file_path: 'tests/red.spec.js' }));
+  denied(other.hook('plan-gate', 'NotebookEdit', { notebook_path: 'tests/example.ipynb' }));
+});
+
+test('shell hooks identify wrapped Git calls and protected writes, not quoted text/heredoc', () => {
+  const r = repo();
+  r.init();
+  for (const command of ['git push', 'git stash', 'git commit -m x', 'git add -A', 'git add .', 'sudo git push',
+    'echo "$(git stash)"', 'sh -c "git add --all"', 'env A=1 time git -C . commit -m x', 'echo hi | xargs -n 1 git push',
+    'echo hi > .kodforge/state.json', 'tee .kodforge/activity.jsonl', "sed -i 's/a/b/' .kodforge/state.json",
+    'mv state.json state.old', 'cp foo .kodforge/test-runs.jsonl', 'rm .kodforge/snapshot.json',
+    "node -e \"require('fs').writeFileSync('.kodforge/state.json','x')\"", 'Set-Content .kodforge/state.json x',
+    'Out-File .kodforge/run-log.jsonl', 'echo q > .claude/settings.json']) {
+    denied(r.hook('plan-gate', 'Bash', { command }));
+  }
+  for (const command of ['git stash list', 'git stash show', "echo 'git push'", 'cat <<EOF\ngit push\nEOF', 'git add app.js']) {
+    allowed(r.hook('plan-gate', 'Bash', { command }));
+  }
+  const other = repo();
+  other.toVerify(); other.agent('requirements-verifier'); other.advance('set', 'docs');
+  refused(other.check(), /baseline failure/); other.advance('set', 'final');
+  allowed(other.hook('plan-gate', 'Bash', { command: 'git commit -m "Mention git push; git add -A"' }));
+});
+
+test('dependency policy checks allowed names, effective registry, foreign flags and direct dependencies', () => {
+  const r = repo({ dependencyPolicy: { approved: { npm: ['good', '@scope/*'] } } });
+  const run = command => r.hook('dependency-policy', 'Bash', { command });
+  denied(run('npm install missing'));
+  allowed(run('npm i good@1.2 @scope/thing'));
+  put(r.cwd, '.npmrc', '# registry=https://packages.codeartifact.example/npm/\n@scope:registry=https://packages.codeartifact.example/npm/\n');
+  denied(run('npm ci'));
+  put(r.cwd, '.npmrc', 'registry=https://packages.codeartifact.example/npm/\n');
+  allowed(run('npm ci'));
+  denied(run('npm add good --registry=https://outside.example'));
+  denied(run('npm install git+https://example.com/repo'));
+  denied(run('npm install package.tgz'));
+  denied(run('env npm_config_registry=https://outside.example npm install missing'));
+  denied(run('python -m pip install package --index-url https://outside.example'));
+  put(r.cwd, 'NuGet.Config', '<configuration><packageSources><clear/><add key="Company" value="https://company.codeartifact.example/v3/index.json"/><add key="Other" value="https://outside.example/v3/index.json"/></packageSources></configuration>');
+  denied(run('dotnet add package Something'));
+});
+
+test('Stop only blocks once and Jira read-only is scoped to active phases', () => {
+  const r = repo();
+  const jira = name => r.hook('jira-readonly', 'mcp__plugin_atlassian_atlassian__' + name);
+  allowed(jira('editJiraIssue'));
+  r.toTests();
+  for (const name of ['getJiraIssue', 'executeRead']) allowed(jira(name));
+  for (const name of ['executeWrite', 'editJiraIssue']) denied(jira(name));
+  assert.equal(JSON.parse(r.hook('stop-check', '', {}, {}, { stop_hook_active: false })).decision, 'block');
+  allowed(r.hook('stop-check', '', {}, {}, { stop_hook_active: true }));
+  const other = repo();
+  other.toVerify(); other.agent('requirements-verifier'); other.advance('set', 'docs');
+  refused(other.check(), /baseline failure/); const final = other.advance('set', 'final');
+  put(other.cwd, '.kodforge/' + final.reportFile, '# report');
+  other.advance('set', 'reported');
+  allowed(other.hook('jira-readonly', 'mcp__plugin_atlassian_atlassian__editJiraIssue'));
+});
+
+test('Bash evidence truncates long responses and retains head and tail', () => {
+  const r = repo();
+  r.init();
+  r.hook('log-bash', 'Bash', { command: 'inspect' }, 'front' + 'x'.repeat(5000) + 'back');
+  const entry = JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/run-log.jsonl')));
+  assert.equal(entry.phase, 'explore');
+  assert.equal(entry.command, 'inspect');
+  assert.match(entry.response, /^front[\s\S]*back$/);
+  assert.equal(entry.response.length, 4003);
+});
+
+test('Jira fallback renders ADF, custom fields, comments and links; distinguishes 401 and 404', async () => {
+  const payload = { names: { customfield_42: 'Acceptance criteria' }, fields: {
+    summary: 'Fixture', description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ADF detail', marks: [{ type: 'strong' }] }] }] },
+    customfield_42: 'A requirement', subtasks: [{ key: 'TEAM-9', fields: { summary: 'Subtask' } }],
+    issuelinks: [{ type: { outward: 'relates to' }, outwardIssue: { key: 'TEAM-8' } }],
+    comment: { total: 1, comments: [{ author: { displayName: 'Reviewer' }, body: 'Comment text' }] }
+  } };
+  const server = http.createServer((req, res) => {
+    if (req.headers.authorization !== 'Basic ' + Buffer.from('fixture@example.test:fake').toString('base64')) {
+      res.writeHead(401).end(); return;
+    }
+    if (req.url !== '/rest/api/3/issue/TEAM-1?expand=names&fields=*all') { res.writeHead(404).end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(payload));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const cwd = fs.mkdtempSync(path.join(temp, 'jira-'));
+    const env = { ...process.env, JIRA_BASE_URL: 'http://127.0.0.1:' + server.address().port,
+      JIRA_EMAIL: 'fixture@example.test', JIRA_API_TOKEN: 'fake', JIRA_PAT: '' };
+    const fetch = (key, token) => new Promise((resolve, reject) => {
+      const processHandle = spawn(process.execPath, [path.join(scripts, 'fetch-jira.js'), key, '--out', '.kodforge/requirements.md'],
+        { cwd, env: { ...env, JIRA_API_TOKEN: token } });
+      const result = { stdout: '', stderr: '' };
+      for (const name of ['stdout', 'stderr']) processHandle[name].on('data', chunk => { result[name] += chunk; });
+      processHandle.on('error', reject);
+      processHandle.on('close', status => resolve({ ...result, status }));
+    });
+    okay(await fetch('TEAM-1', 'fake'));
+    const md = fs.readFileSync(path.join(cwd, '.kodforge/requirements.md'), 'utf8');
+    for (const match of [/\*\*ADF detail\*\*/, /## Acceptance criteria\n\nA requirement/, /Comment text/, /TEAM-8/, /TEAM-9/]) assert.match(md, match);
+    refused(await fetch('TEAM-1', 'invalid'), /401: Jira credentials/);
+    refused(await fetch('TEAM-2', 'fake'), /404: Jira issue/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('usage deduplicates final message tokens, attributes phase and subagent, ignores old and memory rows', () => {
+  const r = repo();
+  const initial = r.init();
+  const end = r.advance('set', 'clarify');
+  const config = fs.mkdtempSync(path.join(temp, 'claude-'));
+  const project = path.join('projects', r.cwd.replace(/[^a-z0-9]/gi, '-'));
+  const row = (id, timestamp, output) => JSON.stringify({ type: 'assistant', timestamp,
+    message: { id, model: 'claude-sonnet-5-5', usage: { input_tokens: 10, output_tokens: output, cache_read_input_tokens: 2,
+      cache_creation_input_tokens: 9, cache_creation: { ephemeral_5m_input_tokens: 4, ephemeral_1h_input_tokens: 5 } } } });
+  put(config, path.join(project, 'session.jsonl'), [row('old', '2000-01-01', 100), row('main', initial.history[0].ts, 1),
+    row('main', initial.history[0].ts, 7)].join('\n'));
+  put(config, path.join(project, 'session/subagents/agent-a.jsonl'), row('sub', end.history.at(-1).ts, 12));
+  put(config, path.join(project, 'memory/hidden.jsonl'), row('memory', end.history.at(-1).ts, 100));
+  const env = { CLAUDE_CONFIG_DIR: config };
+  const value = JSON.parse(okay(cli(r.cwd, 'usage', ['--json', '--write'], null, env)));
+  assert.equal(value.totals.messages, 2);
+  assert.equal(value.totals.output, 19);
+  assert.equal(value.byPhase.explore.output, 7);
+  assert.equal(value.byPhase.clarify.output, 12);
+  assert.equal(value.byRole.subagents.output, 12);
+  assert.equal(value.byModel['claude-sonnet-5-5'].cacheWrite1h, 10);
+  assert.ok(value.totals.cost > 0);
+  assert.match(fs.readFileSync(path.join(r.cwd, '.kodforge/usage.md'), 'utf8'), /Where to save/);
+  refused(cli(r.cwd, 'usage', [], null, { CLAUDE_CONFIG_DIR: temp }), /No Claude transcripts/);
+});
