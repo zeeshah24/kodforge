@@ -1,0 +1,4 @@
+.kodforge/
+.kodforge-*/
+node_modules/
+.claude/settings.local.json

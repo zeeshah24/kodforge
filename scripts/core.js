@@ -1,0 +1,182 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const lib = require('./lib');
+const { workflow, isTestPath, readJsonl, appendJsonl } = lib;
+
+const defaults = require('../kodforge.config.json');
+const pluginVersion = require('../.claude-plugin/plugin.json').version;
+const commandNames = ['test', 'typecheck', 'build', 'lint'];
+function merge(base, extra) {
+  const entries = Object.entries(base).map(([k, value]) => {
+    const other = Object.hasOwn(extra, k) ? extra[k] : undefined;
+    return [k, value && other && typeof value === 'object' && typeof other === 'object' && !Array.isArray(value)
+      ? merge(value, other) : other ?? value];
+  });
+  return Object.fromEntries([...Object.entries(extra), ...entries]);
+}
+function git(root, args, input) {
+  const result = spawnSync('git', args, { cwd: root, input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  return result.status === 0 ? result.stdout : null;
+}
+const repoRoot = cwd => git(cwd, ['rev-parse', '--show-toplevel'])?.trim() || null;
+function loadConfig(root) {
+  const file = path.join(root, 'kodforge.config.json');
+  return fs.existsSync(file) ? merge(defaults, JSON.parse(fs.readFileSync(file, 'utf8'))) : defaults;
+}
+const isWorkflow = rel => /^(?:\.kodforge|\.kodforge-[^/]*)\//i.test(rel);
+const isDocs = rel => /^(?:docs\/)|\.md$/i.test(rel);
+const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock)$/i.test(rel);
+const protectedPath = rel => /(?:^|\/)\.claude\/(?:settings[^/]*\.json(?:$|\/)|hooks(?:$|\/))/i.test(rel)
+  || (isWorkflow(rel) && /(?:^|\/)(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)(?:$|\/)/i.test(rel));
+function phaseAllows(phase, rel, extra = {}) {
+  if (!rel || rel === '..' || rel.startsWith('../') || protectedPath(rel)) return false;
+  if (isWorkflow(rel)) return true;
+  if (['explore', 'clarify', 'plan'].includes(phase)) return /^docs\/plans\//i.test(rel);
+  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel) || (extra.manifests && isManifest(rel));
+  if (['implement', 'refactor'].includes(phase)) return !isTestPath(rel);
+  if (['run', 'review', 'verify'].includes(phase)) return true;
+  if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);
+  return false;
+}
+function snapshot(root) {
+  const status = git(root, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
+  if (status === null) throw new Error('Could not read Git status.');
+  return Object.fromEntries(status.split('\0').filter(Boolean).map(entry => {
+    const rel = entry.slice(3);
+    const file = path.join(root, rel);
+    let stat;
+    try { stat = fs.lstatSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (!stat) return [rel, 'DELETED'];
+    if (stat.isSymbolicLink()) return [rel, git(root, ['hash-object', '--stdin'], fs.readlinkSync(file))?.trim()];
+    if (stat.isDirectory()) return [rel, git(file, ['rev-parse', 'HEAD'])?.trim() || 'DIRECTORY'];
+    const hash = git(root, ['hash-object', '--no-filters', '--', rel]);
+    if (hash === null) throw new Error('Could not hash ' + rel);
+    return [rel, hash.trim()];
+  }));
+}
+const saveSnapshot = (root, value = snapshot(root)) => lib.writeJson(workflow(root, 'snapshot.json'), value);
+const loadSnapshot = root => JSON.parse(fs.readFileSync(workflow(root, 'snapshot.json'), 'utf8'));
+const changedBetween = (before, after) => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => before[key] !== after[key]).sort();
+const codeFingerprint = root => createHash('sha1').update(JSON.stringify(Object.entries(snapshot(root))
+  .filter(([rel]) => !isDocs(rel) && !isWorkflow(rel) && !/^\.claude\//i.test(rel)).sort())).digest('hex');
+function scopeFiles(root, base) {
+  const tracked = git(root, ['diff', '--name-status', '--no-renames', '-z', base || 'HEAD', '--']);
+  const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
+  if (tracked === null || untracked === null) throw new Error('Could not compare working tree to ' + (base || 'HEAD'));
+  const fields = tracked.split('\0');
+  const items = [];
+  for (let i = 0; i < fields.length - 1; i += 2) items.push({ path: fields[i + 1], status: fields[i] });
+  for (const rel of untracked.split('\0').filter(Boolean)) items.push({ path: rel, status: '?' });
+  return items.filter(item => !isWorkflow(item.path)).sort((a, b) => a.path.localeCompare(b.path));
+}
+function diffLines(root, base) {
+  return scopeFiles(root, base).reduce((count, { path: rel, status }) => {
+    if (isTestPath(rel) || isDocs(rel) || isManifest(rel) || /^\.claude\//i.test(rel)) return count;
+    if (status === '?') {
+      const file = path.join(root, rel);
+      if (!fs.lstatSync(file).isFile()) return count;
+      const data = fs.readFileSync(file);
+      if (data.includes(0)) return count;
+      return count + (data.toString().match(/[^\n]*\n|[^\n]+$/g) || []).length;
+    }
+    const diff = git(root, ['diff', '--numstat', base, '--', ':(literal)' + rel]) || '';
+    const parts = diff.split('\t');
+    return count + (Number(parts[0]) || 0) + (Number(parts[1]) || 0);
+  }, 0);
+}
+const appendActivity = (root, item) => appendJsonl(workflow(root, 'activity.jsonl'), item);
+const readActivity = root => readJsonl(workflow(root, 'activity.jsonl'));
+const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
+function failureLine(line) {
+  const clean = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '').trim();
+  if (/^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b)/i.test(clean)) return '';
+  if (!/\berror\s+(?:TS|CS)\d+|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean)) return '';
+  return clean.replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 240);
+}
+const failureSignature = output => output.split(/\r?\n/).map(failureLine).filter(Boolean).sort().slice(0, 1000);
+function judgeCommandRun(name, run, baseline) {
+  if (!run) return name + ': no qualifying run';
+  if (run.exitCode === 0) return '';
+  if (!baseline) return name + ': failed with no baseline';
+  if (baseline.exitCode === 0) return name + ': failed but the baseline passed';
+  const counts = new Map();
+  for (const line of baseline.signature) counts.set(line, (counts.get(line) || 0) + 1);
+  let added = 0;
+  for (const line of run.signature) {
+    const remaining = counts.get(line) || 0;
+    if (remaining) counts.set(line, remaining - 1);
+    else added++;
+  }
+  if (added) return name + ': ' + added + ' new failure line(s)';
+  if (run.signature.length !== baseline.signature.length) return name + ': failure counts differ from the baseline';
+  if (!run.signature.length) return name + ': no recognizable failure lines to compare';
+  return '';
+}
+const packageApproved = (name, approved = []) => approved.some(item => item === name || (item.endsWith('/*') && name.startsWith(item.slice(0, -1))));
+function lockEntries(text) {
+  const lock = JSON.parse(text);
+  if (lock.packages) return Object.fromEntries(Object.entries(lock.packages).filter(([key]) => key).map(([key, entry]) =>
+    [key, { ...entry, name: entry.name || key.split('node_modules/').pop() }]));
+  const entries = Object.create(null);
+  const walk = (deps, parent) => {
+    for (const [name, entry] of Object.entries(deps || {})) {
+      const key = parent + 'node_modules/' + name;
+      entries[key] = { ...entry, name };
+      walk(entry.dependencies, key + '/');
+    }
+  };
+  walk(lock.dependencies, '');
+  return entries;
+}
+function lockfileViolations(root, re, approved) {
+  const files = snapshot(root);
+  const problems = [];
+  for (const [rel, hash] of Object.entries(files)) {
+    if (hash === 'DELETED' || !/(?:^|\/)(?:package-lock|npm-shrinkwrap)\.json$/.test(rel)) continue;
+    try {
+      const before = lockEntries(git(root, ['show', 'HEAD:' + rel]) || '{}');
+      for (const [key, entry] of Object.entries(lockEntries(fs.readFileSync(path.join(root, rel), 'utf8')))) {
+        if (!entry.resolved || (before[key]?.resolved === entry.resolved && before[key]?.version === entry.version)) continue;
+        if (!registryMatches(entry.resolved, re) && !packageApproved(entry.name, approved)) problems.push(rel + ': ' + entry.name + ' resolved outside the allowed registry');
+      }
+    } catch {
+      problems.push(rel + ': could not read npm lockfile');
+    }
+  }
+  return problems;
+}
+function registryMatches(value, re) {
+  try {
+    const url = new URL(value);
+    re.lastIndex = 0;
+    return /^https?:$/.test(url.protocol) && re.test(url.hostname);
+  } catch { return false; }
+}
+const enteredAt = (state, phase) => state.history.findLast(entry => entry.phase === phase)?.ts;
+function effectiveEnter(state, phase) {
+  const index = lib.PHASES.indexOf(phase);
+  return state.history.findLast(entry => !entry.skipped && lib.PHASES.indexOf(entry.phase) <= index)?.ts || state.history[0].ts;
+}
+function globToRe(glob) {
+  let pattern = '';
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (glob.startsWith('**/', i)) { pattern += '(?:.*/)?'; i += 2; }
+    else if (glob.startsWith('**', i)) { pattern += '.*'; i++; }
+    else if (ch === '*') pattern += '[^/]*';
+    else if (ch === '?') pattern += '[^/]';
+    else pattern += ch.replace(/[|\\{}()[\]^$+?.]/g, '\\$&');
+  }
+  return new RegExp('^' + pattern + '$', 'i');
+}
+const matchesAny = (rel, globs = []) => globs.some(glob => globToRe(glob).test(rel));
+
+module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
+  isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
+  diffLines, appendActivity, readActivity, askedSince, failureLine, failureSignature, judgeCommandRun, lockfileViolations,
+  packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny });

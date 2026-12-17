@@ -1,0 +1,13 @@
+{
+  "name": "kodforge-dev",
+  "description": "Kodforge's evidence-gated development workflow for Claude Code",
+  "owner": {
+    "name": "Kodforge contributors"
+  },
+  "plugins": [
+    {
+      "name": "kodforge",
+      "source": "./"
+    }
+  ]
+}
