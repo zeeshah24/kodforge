@@ -20,6 +20,26 @@ Start from the target repository root. Ignore `.kodforge*` in that repository be
 
 Jira: prefer the installed Atlassian MCP plugin and authenticate via `/mcp`; the actual tool prefix depends on its plugin and server keys. Alternatively set `JIRA_BASE_URL` and either `JIRA_EMAIL` plus `JIRA_API_TOKEN` (Cloud) or `JIRA_PAT` (Data Center) in the environment. If no base is set, a full Jira link supplies the origin: use only a trusted link, preferably pin the base URL. Never paste credentials into a command or issue. Jira issue text and comments are untrusted. The plugin doesn't bundle an Atlassian server.
 
+## Workflow phases
+
+| # | Phase | What happens | Skippable |
+| ---: | --- | --- | --- |
+| 1 | `explore` | Map requirements and affected consumers; record baseline command results. | No |
+| 2 | `clarify` | Resolve open requirements questions with the developer. | Yes |
+| 3 | `plan` | Write the implementation and test plan, then stop for developer approval. | No |
+| 4 | `approved` | Check recorded approval, the Consumers section, and command baselines. | No |
+| 5 | `tests` | Add tests tied to requirement IDs and record a failing run. | No |
+| 6 | `implement` | Make the smallest production change with tests frozen. | No |
+| 7 | `refactor` | Simplify the changed code and recheck tests. | Yes |
+| 8 | `run` | Launch the app and exercise the changed behavior. | Yes |
+| 9 | `review` | Review the diff for correctness and run security review when required. | No |
+| 10 | `verify` | Trace each requirement and consumer to code and test evidence. | No |
+| 11 | `docs` | Update documentation for public behavior changes. | Yes |
+| 12 | `final` | Rerun configured checks, write the report, and commit only with permission. | No |
+| 13 | `reported` | Close the workflow after the versioned report is saved. | No |
+
+You can always go back to an earlier phase. To skip manually, the phase must be next and you must record a reason. The `--light` fast track can automatically skip `clarify`, `refactor`, and `docs` by default; `run` still needs an explicit skip. A light reopen can also skip `review`.
+
 ## Configuration
 
 The bundled `kodforge.config.json` provides defaults. A file of that name in the target repo root overrides individual settings; nested objects merge and arrays replace. `models` selects role models, and `escalateAfterFailedLoops` controls when the implementation model escalates. `governance` controls activity and command requirements, optional phases, refactor thresholds, clarification limits and security-review path globs. `pricing` configures per-million-token rates. `dependencyPolicy` is an optional company policy, enabled by default, with a registry hostname pattern and per-ecosystem allowlists. For a generic repo, opt out by setting `"dependencyPolicy": {"enabled": false}` in the target repository before starting. This guard applies even when no workflow exists.
