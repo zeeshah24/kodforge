@@ -156,7 +156,10 @@ test('green-field init creates an isolated initial commit and records its base',
 test('green-field init with an existing ignore file creates an empty commit and accepts light and story', () => {
   const r = emptyRepo('.kodforge*\n# Keep this file unchanged.\n');
   const before = fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8');
+  put(r.cwd, 'staged.js', 'module.exports = 1;\n');
+  r.git('add', 'staged.js');
   const initialized = r.init('--greenfield', '--light', '--story', 'TEAM-42');
+  assert.match(r.git('status', '--short'), /^A  staged\.js/m);
   assert.equal(r.git('rev-list', '--count', 'HEAD').trim(), '1');
   assert.equal(r.git('show', '--pretty=format:', '--name-only', 'HEAD').trim(), '');
   assert.equal(fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8'), before);
@@ -234,6 +237,14 @@ test('green-field scaffold allows setup and requires a passing scaffold baseline
   put(r.cwd, 'tests/red.spec.js', '// red');
   refused(r.check('test'), /AssertionError: scaffold behavior is false/);
   assert.equal(r.advance('set', 'implement').phase, 'implement');
+  put(r.cwd, 'src/index.js', 'module.exports = true;\n' + Array(50).fill('// feature').join('\n') + '\n');
+  okay(r.check('test'));
+  r.advance('set', 'plan');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'scaffold');
+  okay(r.check('--baseline'));
+  assert.equal(r.advance('set', 'tests').phase, 'tests');
 });
 
 test('green-field scaffold rejects missing or failing test baselines, missing command baselines, and oversized code', () => {
@@ -276,6 +287,7 @@ test('run-tests refuses baselines outside green-field scaffold', () => {
 test('red gate refuses no runs and passing runs, then allows real failure', () => {
   const r = repo();
   r.toTests();
+  refused(r.phase('set', 'scaffold'), /only for green-field runs/);
   refused(r.phase('set', 'implement'), /failing test run/);
   okay(r.check('test'));
   refused(r.phase('set', 'implement'), /failing test run/);

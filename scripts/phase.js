@@ -47,7 +47,7 @@ function init([feature, ...args]) {
       if (added.status !== 0) fail((added.stderr || added.stdout || added.error?.message || 'Could not stage .gitignore.').trim());
       commit = spawnSync('git', ['commit', '-m', message, '--', '.gitignore'], { cwd: root, encoding: 'utf8' });
     } else {
-      commit = spawnSync('git', ['commit', '--allow-empty', '-m', message], { cwd: root, encoding: 'utf8' });
+      commit = spawnSync('git', ['commit', '--allow-empty', '--only', '-m', message], { cwd: root, encoding: 'utf8' });
     }
     if (commit.status !== 0) {
       const details = (commit.stderr || commit.stdout || commit.error?.message || '').trim();
@@ -204,7 +204,8 @@ function context(root, state) {
         if (name !== 'test' && !state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
       }
       const lines = c.diffLines(root, state.base);
-      if (lines > governance.scaffoldMaxLines) {
+      const firstScaffold = !state.history.some(entry => entry.phase === 'tests');
+      if (firstScaffold && lines > governance.scaffoldMaxLines) {
         problems.push('Scaffold allows at most ' + governance.scaffoldMaxLines +
           ' production lines (now ' + lines + '); move feature code to implement.');
       }
@@ -298,6 +299,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (method === 'skip' && target === 'refactor' && governance.refactor === 'always') fail('Refactor mode always forbids skipping.');
   if (method === 'skip' && target === 'clarify' && state.track !== 'fast' && governance.enforceActivity !== false &&
     !ctx.activeSince('agent', 'req-analyst', ctx.phaseStart()).length) fail('Run req-analyst before skipping clarify.');
+  if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs.');
   if (to < from) {
     // Keep the previous snapshot so a forbidden edit cannot be laundered by backtracking past its gate.
     const before = c.loadSnapshot(root);
