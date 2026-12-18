@@ -513,6 +513,7 @@ test('shell hooks identify wrapped Git calls and protected writes, not quoted te
   const r = repo();
   r.init();
   for (const command of ['git push', 'git stash', 'git commit -m x', 'git add -A', 'git add .', 'git -C . checkout -- kodforge.config.json',
+    'git -C sub checkout -- ../kodforge.config.json', 'cd sub && echo {} > ../kodforge.config.json',
     'git -c a=b restore .kodforge/state.json', 'sudo git push',
     'echo "$(git stash)"', 'sh -c "git add --all"', 'env A=1 time git -C . commit -m x', 'echo hi | xargs -n 1 git push',
     'echo hi > .kodforge/state.json', 'tee .kodforge/activity.jsonl', "sed -i 's/a/b/' .kodforge/state.json",
