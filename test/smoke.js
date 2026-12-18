@@ -399,6 +399,21 @@ test('budget blocks forward moves at the cap but permits backward moves', () => 
   assert.equal(JSON.parse(okay(cli(r.cwd, 'phase', ['set', 'explore'], null, env))).phase, 'explore');
 });
 
+test('developer can raise the budget in clarify before continuing to plan', () => {
+  const r = repo({ budget: { maxUsd: 1 } });
+  r.init();
+  r.advance('set', 'clarify');
+  const configDir = fs.mkdtempSync(path.join(temp, 'claude-budget-'));
+  writeCostTranscript(r, configDir, 300000);
+  const env = { CLAUDE_CONFIG_DIR: configDir };
+  refused(cli(r.cwd, 'phase', ['set', 'plan'], null, env), /Budget of \$1 reached/);
+  const configPath = path.join(r.cwd, 'kodforge.config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  config.budget.maxUsd = 100;
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  assert.equal(JSON.parse(okay(cli(r.cwd, 'phase', ['set', 'plan'], null, env))).phase, 'plan');
+});
+
 test('budget warns at 80 percent and missing transcripts never block', () => {
   const warning = repo({ budget: { maxUsd: 1 } });
   warning.init();

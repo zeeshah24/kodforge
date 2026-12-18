@@ -127,6 +127,7 @@ function context(root, state) {
     const committedInFinal = state.phase === 'final' && state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
     const paths = c.changedBetween(before, after).filter(rel => {
       if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)$/i.test(rel)) return false;
+      if (rel === 'kodforge.config.json') return false;
       // Git status drops the committed paths after the developer-approved final commit.
       if (committedInFinal && !Object.hasOwn(after, rel)) {
         const blob = c.git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
