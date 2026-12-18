@@ -7,6 +7,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 const { test, after } = require('node:test');
+const core = require('../scripts/core');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-'));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -137,7 +138,7 @@ test('run requires acceptable fresh test; same baseline accepted; new failure re
 });
 
 test('verify needs tests since review start and both reviews in always mode', () => {
-  const r = repo();
+  const r = repo({ governance: { securityReview: 'always' } });
   r.toRun(); r.advance('set', 'review');
   refused(r.phase('set', 'verify'), /no qualifying run/);
   okay(r.check('test'));
@@ -157,6 +158,15 @@ test('risk-based policy omits security review only absent matching scoped paths'
   r.advance('set', 'verify');
 });
 
+test('default risk-based security review checks manifests but not ordinary application files', () => {
+  const r = repo();
+  r.toRun();
+  r.advance('set', 'review');
+  assert.equal(r.advance('status').securityReview.required, false);
+  put(r.cwd, 'go.mod', 'module example.com/app\n');
+  assert.equal(r.advance('status').securityReview.required, true);
+});
+
 test('docs and final require verifier and current fingerprint; final requires all fresh configured runs', () => {
   const r = repo();
   r.toVerify();
@@ -174,7 +184,7 @@ test('docs and final require verifier and current fingerprint; final requires al
 });
 
 test('final rejects stale verifier, new registry entry and unplanned deletion', () => {
-  const r = repo();
+  const r = repo({ dependencyPolicy: { enabled: true } });
   r.toVerify();
   r.agent('requirements-verifier');
   r.advance('skip', 'docs', 'internal only');
@@ -303,8 +313,63 @@ test('shell hooks identify wrapped Git calls and protected writes, not quoted te
   allowed(other.hook('plan-gate', 'Bash', { command: 'git commit -m "Mention git push; git add -A"' }));
 });
 
+test('configurable test paths protect multi-stack tests in tests and implement phases', () => {
+  const r = repo();
+  r.toTests();
+  for (const file_path of ['pkg/foo_test.go', 'tests/test_x.py', 'src/test/java/FooTest.java', 'app.spec.ts']) {
+    allowed(r.hook('plan-gate', 'Write', { file_path }));
+  }
+  denied(r.hook('plan-gate', 'Write', { file_path: 'pkg/foo.go' }));
+  const other = repo();
+  other.toImplement();
+  denied(other.hook('plan-gate', 'Edit', { file_path: 'pkg/foo_test.go' }));
+});
+
+test('testPaths overrides defaults and glob braces match alternatives', () => {
+  const r = repo({ testPaths: ['spec/**'] });
+  const config = core.loadConfig(r.cwd);
+  assert.equal(core.isTestPath('spec/a.js', config), true);
+  assert.equal(core.isTestPath('tests/a.js', config), false);
+  const glob = core.globToRe('**/*.{js,ts}');
+  assert.equal(glob.test('a/b.ts'), true);
+  assert.equal(glob.test('a/b.py'), false);
+});
+
+test('failure-line detection handles Go, Rust, JVM and configurable patterns', () => {
+  const r = repo({ failurePatterns: { include: ['^BROKEN'] } });
+  const config = core.loadConfig(r.cwd);
+  for (const line of [
+    '--- FAIL: TestAdd (0.00s)',
+    'error[E0308]: mismatched types',
+    "thread 'main' panicked at src/lib.rs:3:5",
+    '[ERROR] FooTest.bar:12 expected',
+    'panic: runtime error: index out of range',
+    'BROKEN custom diagnostic'
+  ]) assert.ok(core.failureLine(line, config), line);
+  for (const line of [
+    '==== 1 failed, 2 passed in 0.12s ====',
+    '================ short test summary info ================',
+    'ok  example.com/pkg 0.01s',
+    '[ERROR] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0'
+  ]) assert.equal(core.failureLine(line, config), '', line);
+});
+
+test('dependency policy is off by default and supports workflow or always scope', () => {
+  const defaults = repo();
+  allowed(defaults.hook('dependency-policy', 'Bash', { command: 'npm install left-pad' }));
+
+  const workflow = repo({ dependencyPolicy: { enabled: true } });
+  const publicInstall = 'npm install left-pad --registry=https://registry.npmjs.org';
+  allowed(workflow.hook('dependency-policy', 'Bash', { command: publicInstall }));
+  workflow.init();
+  denied(workflow.hook('dependency-policy', 'Bash', { command: publicInstall }));
+
+  const always = repo({ dependencyPolicy: { enabled: true, scope: 'always' } });
+  denied(always.hook('dependency-policy', 'Bash', { command: publicInstall }));
+});
+
 test('dependency policy checks allowed names, effective registry, foreign flags and direct dependencies', () => {
-  const r = repo({ dependencyPolicy: { approved: { npm: ['good', '@scope/*'] } } });
+  const r = repo({ dependencyPolicy: { enabled: true, scope: 'always', approved: { npm: ['good', '@scope/*'] } } });
   const run = command => r.hook('dependency-policy', 'Bash', { command });
   denied(run('npm install missing'));
   allowed(run('npm i good@1.2 @scope/thing'));
@@ -351,8 +416,18 @@ test('hook errors deny guard calls and report or open other hook failures', () =
   const dependency = cli(malformed.cwd, 'dependency-policy', [], {
     cwd: malformed.cwd, tool_name: 'Bash', tool_input: { command: 'npm install missing' }
   });
-  assert.equal(dependency.status, 0, dependency.stderr);
-  denied(dependency.stdout);
+  assert.equal(dependency.status, 1);
+  assert.equal(dependency.stdout, '');
+  assert.match(dependency.stderr, /kodforge:/);
+
+  const malformedWorkflow = repo();
+  malformedWorkflow.init();
+  put(malformedWorkflow.cwd, 'kodforge.config.json', '{');
+  const activeDependency = cli(malformedWorkflow.cwd, 'dependency-policy', [], {
+    cwd: malformedWorkflow.cwd, tool_name: 'Bash', tool_input: { command: 'npm install missing' }
+  });
+  assert.equal(activeDependency.status, 0, activeDependency.stderr);
+  denied(activeDependency.stdout);
 
   const evidence = repo();
   evidence.init();

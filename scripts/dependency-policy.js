@@ -114,13 +114,13 @@ function assess(command, policy, root, cwd) {
   if (!requirementFile && packages.length && packages.every(name => c.packageApproved(name, policy.approved[eco]))) return '';
   return 'Use the allowed default registry or named approved ' + eco + ' packages. ' + policy.hint;
 }
-hook(({ tool_name: tool, tool_input: input = {} }, cwd, activeRoot) => {
+hook(({ tool_name: tool, tool_input: input = {} }, cwd, activeRoot, state) => {
   if (!isShell(tool)) return;
   const root = activeRoot || c.repoRoot(cwd) || cwd;
   const policy = c.loadConfig(root).dependencyPolicy;
-  if (!policy.enabled) return;
+  if (!policy.enabled || policy.scope === 'workflow' && (!activeRoot || state.phase === 'reported')) return;
   for (const command of simpleCommands(input.command || '', tool === 'PowerShell')) {
     const problem = assess(command, policy, root, cwd);
     if (problem) return deny(problem);
   }
-}, { onError: 'deny-always' });
+}, { onError: 'deny' });

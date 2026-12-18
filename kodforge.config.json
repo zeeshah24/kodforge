@@ -15,7 +15,7 @@
     "requireCommands": true,
     "skipRefactorBelowLines": 120,
     "refactor": "auto",
-    "securityReview": "always",
+    "securityReview": "risk-based",
     "securityPaths": [
       "**/auth/**",
       "**/*auth*",
@@ -25,7 +25,16 @@
       "**/appsettings*.json",
       "**/*.env*",
       "**/Dockerfile",
-      "**/.github/workflows/**"
+      "**/.github/workflows/**",
+      "**/requirements*.txt",
+      "**/pyproject.toml",
+      "**/go.mod",
+      "**/Cargo.toml",
+      "**/pom.xml",
+      "**/build.gradle*",
+      "**/*.tf",
+      "**/k8s/**",
+      "**/helm/**"
     ],
     "skippable": [
       "clarify",
@@ -77,8 +86,26 @@
       }
     }
   },
+  "testPaths": [
+    "**/{tests,test,__tests__,__mocks__,e2e,e2e-live,fixtures,testdata,*.Tests}/**",
+    "**/*.{test,spec}.{js,jsx,ts,tsx,mjs,mjsx,cjs,cjsx,mts,cts}",
+    "**/*{Test,Tests}.cs",
+    "**/{vitest,jest,playwright}{,.*}.config.*",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/*_test.go",
+    "**/src/test/**",
+    "**/*{Test,Tests,IT}.{java,kt}",
+    "**/benches/**"
+  ],
+  "failurePatterns": {
+    "include": [],
+    "ignore": []
+  },
   "dependencyPolicy": {
-    "enabled": true,
+    "enabled": false,
+    "scope": "workflow",
     "registryPattern": "codeartifact",
     "approved": {
       "npm": [],

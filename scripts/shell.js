@@ -147,8 +147,8 @@ function deny(reason) {
     permissionDecisionReason: 'kodforge: ' + reason } }));
 }
 function hook(callback, { onError } = {}) {
-  if (!['deny', 'deny-always', 'report', 'open'].includes(onError)) {
-    throw new Error('hook() requires an onError mode: deny, deny-always, report, or open.');
+  if (!['deny', 'report', 'open'].includes(onError)) {
+    throw new Error('hook() requires an onError mode: deny, report, or open.');
   }
   let data = '';
   process.stdin.setEncoding('utf8');
@@ -166,7 +166,7 @@ function hook(callback, { onError } = {}) {
       if (!activeRoot && onError === 'deny') {
         try { activeRoot = findRoot(input?.cwd || process.cwd()); } catch {}
       }
-      if (onError === 'deny-always' || onError === 'deny' && activeRoot) {
+      if (onError === 'deny' && activeRoot) {
         deny('guard error, denied for safety: ' + message +
           '. Fix the cause, or ask the developer to repair or remove .kodforge/state.json outside Claude.');
       } else if (onError === 'report') {

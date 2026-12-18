@@ -101,7 +101,7 @@ function context(root, state) {
         const blob = c.git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
         if (before[rel] === (blob || 'DELETED')) return false;
       }
-      return !c.phaseAllows(state.phase, rel);
+      return !c.phaseAllows(state.phase, rel, { config });
     });
     return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ')] : [];
   }
@@ -200,7 +200,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
     const before = c.loadSnapshot(root);
     const after = c.snapshot(root);
     for (const rel of c.changedBetween(before, after)) {
-      if (!c.phaseAllows(state.phase, rel)) continue;
+      if (!c.phaseAllows(state.phase, rel, { config: ctx.config })) continue;
       if (Object.hasOwn(after, rel)) before[rel] = after[rel];
       else delete before[rel];
     }
