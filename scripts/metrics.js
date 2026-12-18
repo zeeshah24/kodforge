@@ -153,7 +153,7 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
     requirements: { total: requirementIds.size, withPlannedTests,
       coveragePct: requirementIds.size ? Math.round(100 * withPlannedTests / requirementIds.size) : null,
       verifierCurrent: !!latestVerifier && (committedInFinal
-        ? !(state.overrides || []).some(item => ['docs', 'final'].includes(item.phase) && item.ts > latestVerifier.ts)
+        ? !(state.overrides || []).some(item => item.ts > latestVerifier.ts)
         : latestVerifier.fingerprint === c.codeFingerprint(root)) }
   };
 }

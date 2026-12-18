@@ -451,7 +451,10 @@ test('reopen restricts phase and target, versions report and archives finished r
   refused(other.check(), /baseline failure/);
   other.advance('set', 'docs'); refused(other.check(), /baseline failure/);
   other.advance('set', 'final'); put(other.cwd, '.kodforge/' + reopened.reportFile, '# v2');
-  other.advance('set', 'reported'); other.init('--story', 'ABC-12');
+  other.git('commit', '--allow-empty', '-m', 'Approved final commit');
+  other.advance('set', 'reported');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge/metrics.json'), 'utf8')).requirements.verifierCurrent, false);
+  other.init('--story', 'ABC-12');
   assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge-fixture/state.json'))).closed.unfinished, false);
 });
 
