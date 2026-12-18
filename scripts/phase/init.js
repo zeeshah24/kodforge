@@ -1,0 +1,90 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const c = require('../core');
+const { buildMetrics } = require('../metrics');
+const { context } = require('./gates');
+const { status } = require('./transitions');
+const { fail, output, now, log, storyKey } = require('./util');
+
+function init([feature, ...args]) {
+  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light] [--bugfix] [--greenfield]');
+  let story = '';
+  let light = false;
+  let bugfix = false;
+  let greenfield = false;
+  while (args.length) {
+    const option = args.shift();
+    if (option === '--light') light = true;
+    else if (option === '--bugfix') bugfix = true;
+    else if (option === '--greenfield') greenfield = true;
+    else if (option === '--story' && storyKey.test(args[0] || '')) story = args.shift().toUpperCase();
+    else if (option === '--story') fail('Invalid Jira story key.');
+    else fail('Unknown option: ' + option);
+  }
+  if (light && bugfix) fail('--bugfix and --light cannot be used together.');
+  if (greenfield && bugfix) fail('--greenfield and --bugfix cannot be used together.');
+  const root = c.repoRoot(process.cwd());
+  if (!root) fail('Run inside an existing Git repository.');
+  let base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
+  if (!base) {
+    if (!greenfield) fail('The repository has no commits. For a new project use --greenfield.');
+    const message = 'Initial commit (kodforge green-field)';
+    const ignore = path.join(root, '.gitignore');
+    let commit;
+    if (!fs.existsSync(ignore)) {
+      fs.writeFileSync(ignore, '.kodforge*\n');
+      const added = spawnSync('git', ['add', '.gitignore'], { cwd: root, encoding: 'utf8' });
+      if (added.status !== 0) fail((added.stderr || added.stdout || added.error?.message || 'Could not stage .gitignore.').trim());
+      commit = spawnSync('git', ['commit', '-m', message, '--', '.gitignore'], { cwd: root, encoding: 'utf8' });
+    } else {
+      commit = spawnSync('git', ['commit', '--allow-empty', '--only', '-m', message], { cwd: root, encoding: 'utf8' });
+    }
+    if (commit.status !== 0) {
+      const details = (commit.stderr || commit.stdout || commit.error?.message || '').trim();
+      fail((details ? details + '\n' : '') + 'Configure git user.name/user.email, then retry.');
+    }
+    base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
+    if (!base) fail('Could not read the new base commit.');
+  }
+  const dir = c.workflow(root, '');
+  let previous = null;
+  let previousReadError = null;
+  if (c.findRoot(root) === root) {
+    try { previous = c.readState(root); }
+    catch (error) { previousReadError = error; }
+  }
+  if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
+    if (previous) {
+      previous.closed = { ts: now(), atPhase: previous.phase, unfinished: previous.phase !== 'reported' };
+      c.writeState(root, previous);
+    }
+    const stateFile = c.workflow(root, 'state.json');
+    const metricsFile = c.workflow(root, 'metrics.json');
+    if (fs.existsSync(stateFile) && !fs.existsSync(metricsFile)) {
+      try {
+        if (previousReadError) throw previousReadError;
+        previous ||= c.readState(root);
+        c.writeJson(metricsFile, buildMetrics(root, previous, c.loadConfig(root)));
+      } catch (error) {
+        process.stderr.write('kodforge: metrics not recorded: ' + (error.message || String(error)) + '\n');
+      }
+    }
+    const prefix = dir + '-' + c.archiveTag(previous || { feature, story });
+    let destination = prefix;
+    for (let i = 0; fs.existsSync(destination); i++) destination = prefix + '-' + Date.now() + (i ? '-' + i : '');
+    fs.renameSync(dir, destination);
+  }
+  fs.mkdirSync(dir, { recursive: true });
+  const state = { feature, story, track: bugfix ? 'bugfix' : light ? 'fast' : 'standard', greenfield, phase: 'explore', pluginVersion: c.pluginVersion,
+    base, branch: c.git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim(), commands: {}, baseline: {},
+    history: [], overrides: [], skips: [], reopens: [] };
+  log(state, 'explore');
+  c.saveSnapshot(root);
+  c.writeState(root, state);
+  output(status(context(root, state)));
+}
+
+module.exports = { init };

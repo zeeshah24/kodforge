@@ -1,0 +1,123 @@
+'use strict';
+
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const c = require('../core');
+const { fail, output, now, log, planPath, phaseIndex, optional } = require('./util');
+
+function status(ctx) {
+  const { state, governance } = ctx;
+  const nextPhase = c.PHASES[phaseIndex(state.phase) + 1] || null;
+  const budget = ctx.budgetStatus();
+  const blockingNextPhase = nextPhase ? [...ctx.writeProblem(), ...ctx.problemFor(nextPhase)] : [];
+  const budgetIssue = ctx.budgetProblem(budget);
+  if (budgetIssue) blockingNextPhase.push(budgetIssue);
+  if (state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
+    const problem = ctx.bugfixProblem();
+    if (problem) blockingNextPhase.push(problem);
+  }
+  return { ...state, reportFile: c.reportName(state), planFile: c.relative(ctx.root, planPath(ctx.root, state)),
+    baselines: state.baseline, skippable: optional.filter(name => governance.skippable.includes(name)),
+    securityReview: ctx.security(), reviewModel: ctx.reviewModel(), refactorMode: governance.refactor, nextPhase,
+    ...(budget ? { budget } : {}), blockingNextPhase };
+}
+
+function skipReason(ctx, phase) {
+  if (phase === 'scaffold' && !ctx.state.greenfield) return 'not green-field';
+  if (ctx.state.track === 'bugfix' &&
+      ['clarify', 'plan', 'approved', 'refactor', 'run', 'verify', 'docs'].includes(phase)) return 'bugfix track';
+  if (ctx.lightReopen() && ['refactor', 'review'].includes(phase)) return 'light reopen';
+  if (!optional.includes(phase) || !ctx.governance.skippable.includes(phase)) return '';
+  if (phase === 'refactor' && ctx.governance.refactor === 'always') return '';
+  if (ctx.state.track === 'fast' && ctx.governance.fastTrackSkips.includes(phase)) return 'fast track';
+  return phase === 'refactor' ? ctx.refactorSkip() : '';
+}
+
+function save(ctx, snapshot = true) {
+  if (snapshot) c.saveSnapshot(ctx.root);
+  c.writeState(ctx.root, ctx.state);
+}
+
+function move(ctx, target, reason) {
+  const { state } = ctx;
+  state.phase = target;
+  if (reason) state.skips.push({ phase: target, reason, ts: now() });
+  if (target === 'final') state.finalHead = c.git(ctx.root, ['rev-parse', 'HEAD'])?.trim();
+  log(state, target, reason ? { skipped: true, reason } : {});
+}
+
+function transition(ctx, method, [target, flag, reason, ...unexpected]) {
+  const { root, state, governance } = ctx;
+  const from = phaseIndex(state.phase), to = phaseIndex(target);
+  if (to < 0 || to === from) fail('Choose a different valid phase.');
+  if (method === 'set' && (unexpected.length || (flag && (flag !== '--force' || !reason?.trim())))) fail('Use set <phase> [--force "<reason>"].');
+  if (method === 'skip' && (to !== from + 1 || !optional.includes(target) || !governance.skippable.includes(target))) fail('Only the next optional phase can be skipped.');
+  if (method === 'skip' && (!flag?.trim() || reason !== undefined)) fail('A skip reason is required.');
+  if (method === 'skip' && target === 'refactor' && governance.refactor === 'always') fail('Refactor mode always forbids skipping.');
+  if (method === 'skip' && target === 'clarify' && state.track !== 'fast' && governance.enforceActivity !== false &&
+    !ctx.activeSince('agent', 'req-analyst', ctx.phaseStart()).length) fail('Run req-analyst before skipping clarify.');
+  if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs.');
+  if (to < from) {
+    const before = c.loadSnapshot(root);
+    const after = c.snapshot(root);
+    for (const rel of c.changedBetween(before, after)) {
+      if (!c.phaseAllows(state.phase, rel, { config: ctx.config })) continue;
+      if (Object.hasOwn(after, rel)) before[rel] = after[rel];
+      else delete before[rel];
+    }
+    c.saveSnapshot(root, before);
+    move(ctx, target);
+    save(ctx, false);
+    return output(status(ctx));
+  }
+  if (to > from && state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
+    const problem = ctx.bugfixProblem();
+    if (problem) {
+      c.appendJsonl(c.workflow(root, 'gate-log.jsonl'), { ts: now(), phase: state.phase, target, problems: [problem] });
+      fail(problem);
+    }
+  }
+  if (flag === '--force' && !ctx.ask()) fail('A developer answer in the current phase is required for --force.');
+  const auto = [];
+  for (let i = from + 1; i < to; i++) {
+    const intermediate = c.PHASES[i];
+    const why = skipReason(ctx, intermediate);
+    if (!why) fail('Advance one step at a time; next required phase: ' + intermediate + ' (use skip when optional).');
+    auto.push([intermediate, why]);
+  }
+  const problems = [...ctx.writeProblem()];
+  const budgetProblem = ctx.budgetProblem();
+  if (budgetProblem) problems.push(budgetProblem);
+  for (const [phase] of auto) if (!(phase === 'review' && ctx.lightReopen())) problems.push(...ctx.problemFor(phase));
+  problems.push(...ctx.problemFor(target));
+  if (problems.length && flag !== '--force') {
+    const uniqueProblems = [...new Set(problems)];
+    c.appendJsonl(c.workflow(root, 'gate-log.jsonl'), { ts: now(), phase: state.phase, target, problems: uniqueProblems });
+    fail(uniqueProblems.join('\n'));
+  }
+  if (flag === '--force') state.overrides.push({ phase: target, reason, problem: [...new Set(problems)].join('\n'), askedDeveloper: true, ts: now() });
+  for (const [phase, why] of auto) move(ctx, phase, why);
+  move(ctx, target, method === 'skip' ? flag : '');
+  save(ctx);
+  if (target === 'reported') {
+    const result = spawnSync(process.execPath, [path.join(__dirname, '..', 'usage.js'), '--write'], { cwd: root, encoding: 'utf8' });
+    if (result.status !== 0 && result.stderr) process.stderr.write(result.stderr);
+    const metrics = spawnSync(process.execPath, [path.join(__dirname, '..', 'metrics.js'), '--write'], { cwd: root, encoding: 'utf8' });
+    if (metrics.status !== 0 && metrics.stderr) process.stderr.write(metrics.stderr);
+  }
+  output(status(ctx));
+}
+
+function track(ctx, [target, ...args]) {
+  const { state } = ctx;
+  if (target !== 'standard' || args.length) fail('Use track standard.');
+  if (state.track !== 'bugfix') fail('track standard is only allowed from bugfix track.');
+  if (phaseIndex(state.phase) >= phaseIndex('final')) fail('track standard is only allowed before final.');
+  state.track = 'standard';
+  log(state, state.phase, { track: 'standard' });
+  if (phaseIndex(state.phase) > phaseIndex('plan')) return transition(ctx, 'set', ['plan']);
+  save(ctx);
+  output(status(ctx));
+}
+
+module.exports = { status, skipReason, save, move, transition, track };
