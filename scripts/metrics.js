@@ -98,7 +98,7 @@ function countTests(rows) {
 function buildMetrics(root, state, config = c.loadConfig(root)) {
   const startDate = state.history[0]?.ts || null;
   const started = Date.parse(startDate);
-  const endedAt = state.history.findLast(entry => entry.phase === 'reported')?.ts || null;
+  const endedAt = state.phase === 'reported' ? state.history.findLast(entry => entry.phase === 'reported')?.ts || null : null;
   const end = endedAt ? Date.parse(endedAt) : Date.now();
   const totalMinutes = Number.isFinite(started) ? round(minutes(started, end)) : 0;
   const phaseTimes = {};

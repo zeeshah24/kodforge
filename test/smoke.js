@@ -440,6 +440,9 @@ test('reopen restricts phase and target, versions report and archives finished r
   const reopened = other.advance('reopen', 'again', '--light');
   assert.equal(reopened.reportFile, 'report-fixture-v2.md');
   assert.equal(reopened.phase, 'implement');
+  const reopenedMetrics = buildMetrics(other.cwd, JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge/state.json'), 'utf8')));
+  assert.equal(reopenedMetrics.run.completed, false);
+  assert.equal(reopenedMetrics.run.endedAt, null);
   assert.equal(fs.readFileSync(path.join(other.cwd, '.kodforge', final.reportFile), 'utf8'), '# v1');
   refused(other.phase('set', 'run'), /no qualifying run/);
   okay(other.check('test')); other.advance('set', 'run');
