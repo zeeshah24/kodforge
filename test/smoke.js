@@ -356,6 +356,11 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     'panic: runtime error: index out of range',
     'BROKEN custom diagnostic'
   ]) assert.ok(core.failureLine(line, config), line);
+  const rustFailure = "thread 'main' panicked at src/lib.rs:3:5";
+  assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
+    core.failureLine("thread 'main' (678) panicked at src/lib.rs:3:5", config));
+  assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
+    core.failureLine(rustFailure, config));
   for (const line of [
     '==== 1 failed, 2 passed in 0.12s ====',
     '================ short test summary info ================',

@@ -102,7 +102,8 @@ function failureLine(line, config = defaults) {
       /^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b|=+.*\b\d+\s+(?:failed|passed)\b.*=+|=+.*short test summary info.*=+|ok\s+\S+\s+\S+(?:\s+.*)?|(?:\[ERROR\]\s*)?Tests run:\s*\d+,\s*Failures:\s*\d+.*)$/i.test(clean)) return '';
   if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
-  return clean.replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
+  return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
+    .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
     .replace(/\s+/g, ' ').trim().slice(0, 240);
 }
 const failureSignature = (output, config = defaults) => output.split(/\r?\n/).map(line => failureLine(line, config)).filter(Boolean).sort().slice(0, 1000);
