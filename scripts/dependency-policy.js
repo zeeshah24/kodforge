@@ -119,8 +119,12 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, activeRoot, state) => {
   const root = activeRoot || c.repoRoot(cwd) || cwd;
   const policy = c.loadConfig(root).dependencyPolicy;
   if (!policy.enabled || policy.scope === 'workflow' && (!activeRoot || state.phase === 'reported')) return;
-  for (const command of simpleCommands(input.command || '', tool === 'PowerShell')) {
-    const problem = assess(command, policy, root, cwd);
-    if (problem) return deny(problem);
+  try {
+    for (const command of simpleCommands(input.command || '', tool === 'PowerShell')) {
+      const problem = assess(command, policy, root, cwd);
+      if (problem) return deny(problem);
+    }
+  } catch (error) {
+    return deny('dependency policy error, denied for safety: ' + error.message);
   }
 }, { onError: 'deny' });

@@ -368,6 +368,14 @@ test('dependency policy is off by default and supports workflow or always scope'
   denied(always.hook('dependency-policy', 'Bash', { command: publicInstall }));
 });
 
+test('always-scope dependency policy denies assessment errors without a workflow', () => {
+  const r = repo({ dependencyPolicy: { enabled: true, scope: 'always', registryPattern: '[' } });
+  const result = r.hook('dependency-policy', 'Bash', { command: 'npm install x' });
+  denied(result);
+  assert.match(JSON.parse(result).hookSpecificOutput.permissionDecisionReason,
+    /dependency policy error, denied for safety/);
+});
+
 test('dependency policy checks allowed names, effective registry, foreign flags and direct dependencies', () => {
   const r = repo({ dependencyPolicy: { enabled: true, scope: 'always', approved: { npm: ['good', '@scope/*'] } } });
   const run = command => r.hook('dependency-policy', 'Bash', { command });
