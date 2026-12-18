@@ -154,7 +154,10 @@ test('green-field init creates an isolated initial commit and records its base',
 test('green-field init with an existing ignore file creates an empty commit and accepts light and story', () => {
   const r = emptyRepo('.kodforge*\n# Keep this file unchanged.\n');
   const before = fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8');
+  put(r.cwd, 'staged.js', 'module.exports = 1;\n');
+  r.git('add', 'staged.js');
   const initialized = r.init('--greenfield', '--light', '--story', 'TEAM-42');
+  assert.match(r.git('status', '--short'), /^A  staged\.js/m);
   assert.equal(r.git('rev-list', '--count', 'HEAD').trim(), '1');
   assert.equal(r.git('show', '--pretty=format:', '--name-only', 'HEAD').trim(), '');
   assert.equal(fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8'), before);

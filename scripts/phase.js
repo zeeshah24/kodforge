@@ -47,7 +47,7 @@ function init([feature, ...args]) {
       if (added.status !== 0) fail((added.stderr || added.stdout || added.error?.message || 'Could not stage .gitignore.').trim());
       commit = spawnSync('git', ['commit', '-m', message, '--', '.gitignore'], { cwd: root, encoding: 'utf8' });
     } else {
-      commit = spawnSync('git', ['commit', '--allow-empty', '-m', message], { cwd: root, encoding: 'utf8' });
+      commit = spawnSync('git', ['commit', '--allow-empty', '--only', '-m', message], { cwd: root, encoding: 'utf8' });
     }
     if (commit.status !== 0) {
       const details = (commit.stderr || commit.stdout || commit.error?.message || '').trim();
