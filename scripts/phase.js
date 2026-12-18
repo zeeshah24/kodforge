@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const c = require('./core');
 const { estimateRun } = require('./cost');
+const { buildMetrics } = require('./metrics');
 
 const storyKey = /^[A-Za-z][A-Za-z0-9_]+-\d+$/;
 const optional = ['clarify', 'refactor', 'run', 'docs'];
@@ -57,11 +58,27 @@ function init([feature, ...args]) {
     if (!base) fail('Could not read the new base commit.');
   }
   const dir = c.workflow(root, '');
-  const previous = c.findRoot(root) === root ? c.readState(root) : null;
+  let previous = null;
+  let previousReadError = null;
+  if (c.findRoot(root) === root) {
+    try { previous = c.readState(root); }
+    catch (error) { previousReadError = error; }
+  }
   if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
     if (previous) {
       previous.closed = { ts: now(), atPhase: previous.phase, unfinished: previous.phase !== 'reported' };
       c.writeState(root, previous);
+    }
+    const stateFile = c.workflow(root, 'state.json');
+    const metricsFile = c.workflow(root, 'metrics.json');
+    if (fs.existsSync(stateFile) && !fs.existsSync(metricsFile)) {
+      try {
+        if (previousReadError) throw previousReadError;
+        previous ||= c.readState(root);
+        c.writeJson(metricsFile, buildMetrics(root, previous, c.loadConfig(root)));
+      } catch (error) {
+        process.stderr.write('kodforge: metrics not recorded: ' + (error.message || String(error)) + '\n');
+      }
     }
     const prefix = dir + '-' + c.archiveTag(previous || { feature, story });
     let destination = prefix;

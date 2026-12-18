@@ -960,6 +960,19 @@ test('reported runs write metrics and --all includes archived run totals', () =>
   assert.equal(aggregated.skipped, 0);
 });
 
+test('abandoned runs are measured before archiving and count as incomplete', () => {
+  const r = repo();
+  r.init();
+  r.advance('set', 'clarify');
+  r.init();
+  const archived = JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge-fixture/metrics.json'), 'utf8'));
+  assert.equal(archived.run.completed, false);
+  const aggregated = JSON.parse(okay(cli(r.cwd, 'metrics', ['--all', '--json'])));
+  assert.equal(aggregated.runs.length, 2);
+  assert.equal(aggregated.skipped, 0);
+  assert.equal(aggregated.totals.completionRatePct, 0);
+});
+
 test('refused gates are logged, counted, and protected from hooks', () => {
   const r = repo();
   r.init();
