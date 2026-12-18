@@ -941,8 +941,11 @@ test('reported runs write metrics and --all includes archived run totals', () =>
   okay(r.check('test'));
   const final = JSON.parse(okay(r.phase('status')));
   put(r.cwd, '.kodforge/' + final.reportFile, '# Report\n');
+  r.git('add', 'app.js', 'tests/red.spec.js');
+  r.git('commit', '-m', 'Approved final commit');
   r.advance('set', 'reported');
   const saved = JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/metrics.json'), 'utf8'));
+  assert.equal(saved.requirements.verifierCurrent, true);
   assert.equal(saved.schemaVersion, 1);
   assert.equal(saved.run.completed, true);
   assert.equal(saved.run.startedAt, initial.history[0].ts);

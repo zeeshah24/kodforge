@@ -130,6 +130,9 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
   const plannedIds = new Set((section(planText, 'Test plan').match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase()));
   const withPlannedTests = [...plannedIds].filter(id => requirementIds.has(id)).length;
   const latestVerifier = c.readActivity(root).findLast(item => item.kind === 'agent' && item.name === 'requirements-verifier');
+  // The developer-approved final commit empties the Git status that codeFingerprint hashes; entering final already required a current verifier.
+  const committedInFinal = !!state.finalHead && ['final', 'reported'].includes(state.phase) &&
+    state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
   const estimate = estimateRun(root, state, config);
   const gates = c.readJsonl(c.workflow(root, 'gate-log.jsonl'));
   const securityPathsTouched = scope.map(item => item.path).filter(rel => c.matchesAny(rel, config.governance.securityPaths));
@@ -149,7 +152,9 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
     scope: { filesChanged: scope.length, productionLines: c.diffLines(root, state.base), securityPathsTouched },
     requirements: { total: requirementIds.size, withPlannedTests,
       coveragePct: requirementIds.size ? Math.round(100 * withPlannedTests / requirementIds.size) : null,
-      verifierCurrent: !!latestVerifier && latestVerifier.fingerprint === c.codeFingerprint(root) }
+      verifierCurrent: !!latestVerifier && (committedInFinal
+        ? !(state.overrides || []).some(item => ['docs', 'final'].includes(item.phase) && item.ts > latestVerifier.ts)
+        : latestVerifier.fingerprint === c.codeFingerprint(root)) }
   };
 }
 function currentMarkdown(metrics) {
