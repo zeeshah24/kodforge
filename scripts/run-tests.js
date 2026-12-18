@@ -17,6 +17,7 @@ c.main(async () => {
   }
   const root = c.requireRoot();
   const state = c.readState(root);
+  const config = c.loadConfig(root);
   const command = args.slice(separator + 1).join(' ');
   const normalized = c.normalizeCommand(command);
   const matches = Object.keys(state.commands).filter(name => c.normalizeCommand(state.commands[name]) === normalized);
@@ -33,7 +34,7 @@ c.main(async () => {
     readable.setEncoding('utf8');
     let pending = '';
     const collect = line => {
-      const failure = c.failureLine(line);
+      const failure = c.failureLine(line, config);
       if (failure) {
         failureLines.push(failure);
         if (failureLines.length > 2000) failureLines.sort().splice(1000);

@@ -34,8 +34,6 @@ function readJsonl(file) {
   }
 }
 const appendJsonl = (file, item) => fs.appendFileSync(file, JSON.stringify(item) + '\n');
-const isTestPath = rel => /(?:^|\/)(?:tests?|__tests__|__mocks__|e2e(?:-live)?|fixtures|testdata|[^/]+\.Tests)\//i.test(rel)
-  || /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|Tests?\.cs$|(?:^|\/)(?:vitest|jest|playwright)(?:\.[^/]+)*\.config\.[^/]+$)/i.test(rel);
 const reportName = state => 'report-' + (state.story || slug(state.feature)).toLowerCase() + '-v' + (1 + (state.reopens?.length || 0)) + '.md';
 const archiveTag = state => state.story || slug(state.feature).slice(0, 10);
 const normalizeCommand = command => command.trim().replace(/\s+/g, ' ');
@@ -52,4 +50,4 @@ const requireRoot = () => {
 };
 
 module.exports = { PHASES, workflow, slug, relative, findRoot, readState, writeState, writeJson, readJsonl,
-  appendJsonl, isTestPath, reportName, archiveTag, normalizeCommand, main, requireRoot };
+  appendJsonl, reportName, archiveTag, normalizeCommand, main, requireRoot };

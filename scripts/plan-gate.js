@@ -35,10 +35,11 @@ function editPath(root, cwd, file) {
 }
 hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
   if (!state) return;
+  const config = c.loadConfig(root);
   const phase = state.phase;
   if (!isShell(tool)) {
     const file = input.file_path || input.notebook_path;
-    if (file && editPath(root, cwd, file).some(rel => !c.phaseAllows(phase, rel))) {
+    if (file && editPath(root, cwd, file).some(rel => !c.phaseAllows(phase, rel, { config }))) {
       return deny(phase + ' cannot write ' + file + '; use the workflow scripts or move to the phase that permits the edit.');
     }
     return;

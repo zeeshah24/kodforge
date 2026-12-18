@@ -1,6 +1,6 @@
 # Kodforge
 
-Kodforge is a Claude Code plugin for taking a Markdown requirement or Jira issue through a test-first change in an existing .NET or React/TypeScript repository. Claude does the work; scripts check the recorded evidence.
+Kodforge is a Claude Code plugin for taking a Markdown requirement or Jira issue through a test-first change in existing JS/TS, .NET, Python, Go, Rust and Java/Kotlin repositories; other stacks work by setting `testPaths` and `failurePatterns`. Claude does the work; scripts check the recorded evidence.
 
 ## Install and use
 
@@ -55,11 +55,17 @@ You can always go back to an earlier phase. To skip manually, the phase must be 
 
 ## Configuration
 
-The bundled `kodforge.config.json` provides defaults. A file of that name in the target repo root overrides individual settings; nested objects merge and arrays replace. `models` selects role models, and `escalateAfterFailedLoops` controls when the implementation model escalates. `governance` controls activity and command requirements, optional phases, refactor thresholds, clarification limits and security-review path globs. `pricing` configures per-million-token rates. `dependencyPolicy` is an optional company policy, enabled by default, with a registry hostname pattern and per-ecosystem allowlists. For a generic repo, opt out by setting `"dependencyPolicy": {"enabled": false}` in the target repository before starting. This guard applies even when no workflow exists.
+The bundled `kodforge.config.json` provides defaults. A file of that name in the target repo root overrides individual settings; nested objects merge and arrays replace. `models` selects role models, and `escalateAfterFailedLoops` controls when the implementation model escalates. `governance` controls activity and command requirements, optional phases, refactor thresholds, clarification limits and security-review path globs. `testPaths` configures test-file globs; `failurePatterns.include` and `failurePatterns.ignore` add case-insensitive regular expressions to built-in failure detection. `pricing` configures per-million-token rates. `dependencyPolicy` is an optional company policy, off by default, with a registry hostname pattern, per-ecosystem allowlists and `scope` set to `workflow` or `always`. Enable and scope it explicitly for organizations that require it.
 
 ## Enterprise rollout
 
 Host the Kodforge marketplace in company Git. Publish a reviewed, protected release tag and pin it with `ref`. For a private repository, configure Git credentials on developer machines rather than putting tokens in settings.
+
+Turn on an organization-specific dependency policy in the target repository's `kodforge.config.json`:
+
+```json
+{"dependencyPolicy":{"enabled":true,"scope":"always","registryPattern":"codeartifact"},"governance":{"securityReview":"always"}}
+```
 
 Example [managed-settings.json](https://code.claude.com/docs/en/settings-reference#combine-with-extraknownmarketplaces) for a GitHub-hosted marketplace. Replace the repository and tag with your own. Add this entry to your existing allowlist rather than replacing entries your organization still needs.
 
@@ -91,7 +97,7 @@ For a team-only rollout, put `extraKnownMarketplaces` and `enabledPlugins` in th
 
 - Put Node.js 18+ on Claude Code's PATH and set `models` in `kodforge.config.json` to models your organization allows.
 - Remote marketplace copies can be edited by users. For stronger tamper resistance, deploy the marketplace to an admin-writable-only directory (including its parents), register its absolute path as a managed `directory` source, and allowlist that source if required. Keep the plugin's relative `"./"` source so its hooks run from that directory. Kodforge remains a workflow guardrail, not a sandbox.
-- For Jira, use an organization-approved Atlassian MCP server or the `JIRA_*` environment variables described above. Configure `dependencyPolicy` for your approved registries and packages, or disable it if the organization enforces dependency rules elsewhere.
+- For Jira, use an organization-approved Atlassian MCP server or the `JIRA_*` environment variables described above. If required by your organization, enable and configure `dependencyPolicy` for approved registries and packages.
 
 ## What the gates check
 
@@ -109,7 +115,7 @@ Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool ca
 
 ## Limits
 
-Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.
+Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. Rust inline `#[cfg(test)]` modules live in production files, so test-first phase separation needs integration tests under `tests/`. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.
 
 The packaged `/simplify` uses four reviewers with no documented per-call limit: when that exceeds the configured budget, feature uses a bounded refactor instead. The bundled review commands select Git scopes themselves (security-review needs an origin default branch); use the workflow scope to filter findings and cover omitted files. `/run` needs a runnable app. Usage is a transcript-based **estimate** at representative public API list prices, not a bill; overlapping sessions, missing transcripts, provider discounts and older model versions can affect it.
 
