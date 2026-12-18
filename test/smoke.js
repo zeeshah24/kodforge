@@ -335,6 +335,16 @@ test('testPaths overrides defaults and glob braces match alternatives', () => {
   assert.equal(glob.test('a/b.py'), false);
 });
 
+test('test path globs distinguish production casing from test suffixes', () => {
+  const config = core.loadConfig(repo().cwd);
+  for (const file of ['Audit.java', 'Credit.kt', 'Manifest.java', 'Latest.cs']) {
+    assert.equal(core.isTestPath(file, config), false, file);
+  }
+  for (const file of ['AuditIT.java', 'FooTest.kt', 'FooTests.cs', 'src/Foo.Tests/Bar.cs', 'Tests/x.cs']) {
+    assert.equal(core.isTestPath(file, config), true, file);
+  }
+});
+
 test('failure-line detection handles Go, Rust, JVM and configurable patterns', () => {
   const r = repo({ failurePatterns: { include: ['^BROKEN'] } });
   const config = core.loadConfig(r.cwd);

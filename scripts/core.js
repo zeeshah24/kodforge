@@ -186,9 +186,9 @@ function globPattern(glob) {
   }
   return pattern;
 }
-const globToRe = glob => new RegExp('^' + globPattern(glob) + '$', 'i');
-const matchesAny = (rel, globs = []) => globs.some(glob => globToRe(glob).test(rel));
-const isTestPath = (rel, config = defaults) => matchesAny(rel, config.testPaths);
+const globToRe = (glob, flags = 'i') => new RegExp('^' + globPattern(glob) + '$', flags);
+const matchesAny = (rel, globs = [], flags = 'i') => globs.some(glob => globToRe(glob, flags).test(rel));
+const isTestPath = (rel, config = defaults) => matchesAny(rel, config.testPaths, '');
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
   isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
