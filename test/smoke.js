@@ -362,6 +362,32 @@ test('bugfix eligibility reports the 50-line cap and track standard returns to p
   refused(r.phase('set', 'approved'), /Developer plan approval is not recorded/);
 });
 
+test('track standard preserves a pre-switch bugfix failure but not a standard pre-tests failure', () => {
+  const r = repo();
+  bugfixToImplement(r);
+  put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
+  okay(r.check('test'));
+  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines/);
+  r.advance('track', 'standard');
+  r.plan();
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+
+  const standard = repo();
+  standard.init();
+  standard.configured();
+  put(standard.cwd, 'tests/red.spec.js', '// red');
+  refused(standard.check('test'), /AssertionError/);
+  fs.rmSync(path.join(standard.cwd, 'tests/red.spec.js'));
+  standard.enterPlan();
+  standard.approve();
+  standard.advance('set', 'approved');
+  standard.advance('set', 'tests');
+  refused(standard.phase('set', 'implement'), /failing test run in tests/);
+});
+
 test('bugfix track refuses security paths and tracked deletions', () => {
   const security = repo();
   bugfixToImplement(security);
