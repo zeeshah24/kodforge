@@ -7,13 +7,20 @@
     "implement": "sonnet",
     "implementEscalation": "opus",
     "review": "opus",
+    "reviewSmall": "sonnet",
     "report": "sonnet"
   },
   "escalateAfterFailedLoops": 3,
+  "budget": {
+    "maxUsd": null,
+    "warnAt": 0.8
+  },
   "governance": {
     "enforceActivity": true,
     "requireCommands": true,
     "skipRefactorBelowLines": 120,
+    "bugfixMaxLines": 50,
+    "smallChangeLines": 50,
     "refactor": "auto",
     "securityReview": "risk-based",
     "securityPaths": [

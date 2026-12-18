@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const c = require('./core');
+const { estimateRun } = require('./cost');
 
 const storyKey = /^[A-Za-z][A-Za-z0-9_]+-\d+$/;
 const optional = ['clarify', 'refactor', 'run', 'docs'];
@@ -16,16 +17,19 @@ const log = (state, phase, extra = {}) => state.history.push({ phase, ts: now(),
 const planPath = (root, state) => path.join(root, 'docs', 'plans', c.slug(state.feature) + '.md');
 
 function init([feature, ...args]) {
-  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light]');
+  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light] [--bugfix]');
   let story = '';
   let light = false;
+  let bugfix = false;
   while (args.length) {
     const option = args.shift();
     if (option === '--light') light = true;
+    else if (option === '--bugfix') bugfix = true;
     else if (option === '--story' && storyKey.test(args[0] || '')) story = args.shift().toUpperCase();
     else if (option === '--story') fail('Invalid Jira story key.');
     else fail('Unknown option: ' + option);
   }
+  if (light && bugfix) fail('--bugfix and --light cannot be used together.');
   const root = c.repoRoot(process.cwd());
   if (!root) fail('Run inside an existing Git repository.');
   const base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
@@ -43,7 +47,7 @@ function init([feature, ...args]) {
     fs.renameSync(dir, destination);
   }
   fs.mkdirSync(dir, { recursive: true });
-  const state = { feature, story, track: light ? 'fast' : 'standard', phase: 'explore', pluginVersion: c.pluginVersion,
+  const state = { feature, story, track: bugfix ? 'bugfix' : light ? 'fast' : 'standard', phase: 'explore', pluginVersion: c.pluginVersion,
     base, branch: c.git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim(), commands: {}, baseline: {},
     history: [], overrides: [], skips: [], reopens: [] };
   log(state, 'explore');
@@ -55,6 +59,19 @@ function init([feature, ...args]) {
 function context(root, state) {
   const config = c.loadConfig(root);
   const { governance } = config;
+  function budgetStatus() {
+    if (config.budget?.maxUsd == null) return null;
+    const estimate = estimateRun(root, state, config);
+    const available = estimate.available;
+    const spentUsd = available ? estimate.usd : null;
+    return { available, spentUsd, maxUsd: config.budget.maxUsd,
+      warning: available && spentUsd >= (config.budget.warnAt ?? 0.8) * config.budget.maxUsd };
+  }
+  function budgetProblem(budget = budgetStatus()) {
+    if (!budget?.available || budget.spentUsd < budget.maxUsd) return '';
+    return 'Budget of $' + budget.maxUsd + ' reached ($' + budget.spentUsd.toFixed(2) +
+      ' estimated). Ask the developer to raise budget.maxUsd in kodforge.config.json outside Claude, or use --force with their answer.';
+  }
   const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base),
     productionLines: c.diffLines(root, state.base), refactorMaySkip: !!refactorSkip() });
   const lightReopen = () => state.reopens?.at(-1)?.light;
@@ -67,6 +84,20 @@ function context(root, state) {
   function security() {
     const touched = c.scopeFiles(root, state.base).map(item => item.path).filter(rel => c.matchesAny(rel, governance.securityPaths));
     return { mode: governance.securityReview, required: governance.securityReview !== 'risk-based' || touched.length > 0, touched };
+  }
+  function bugfixProblem() {
+    if (state.track !== 'bugfix') return '';
+    const lines = c.diffLines(root, state.base);
+    const touched = security().touched;
+    if (lines <= governance.bugfixMaxLines && !touched.length) return '';
+    return 'Bugfix track allows at most ' + governance.bugfixMaxLines +
+      ' production lines and no security-sensitive paths (now ' + lines + ' lines' +
+      (touched.length ? ', touched: ' + touched.join(', ') : '') +
+      '). Run PHASE track standard to continue with plan approval.';
+  }
+  function reviewModel() {
+    return c.diffLines(root, state.base) < governance.smallChangeLines && !security().touched.length
+      ? config.models.reviewSmall : config.models.review;
   }
   const activity = () => c.readActivity(root);
   const activeSince = (kind, name, ts) => activity().filter(item => item.kind === kind && item.name === name && item.ts >= ts);
@@ -114,12 +145,17 @@ function context(root, state) {
     const enforced = governance.enforceActivity !== false && !lightReopen();
     const sinceImplement = c.effectiveEnter(state, 'implement');
     if (target === 'approved') {
-      if (enforced && !approvals()) problems.push('Developer plan approval is not recorded.');
-      const consumers = section(plan(), 'Consumers').split('\n').filter(line =>
-        !/^\s*\|?\s*Thing that changes\s*\|/i.test(line)).join('');
-      if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section.');
-      if (governance.requireCommands !== false && !state.commands.test) problems.push('Configure a test command.');
-      for (const name of Object.keys(state.commands)) if (!state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
+      if (state.track === 'bugfix') {
+        if (!state.commands.test) problems.push('Configure a test command.');
+        if (!state.baseline.test) problems.push('Record a baseline for test.');
+      } else {
+        if (enforced && !approvals()) problems.push('Developer plan approval is not recorded.');
+        const consumers = section(plan(), 'Consumers').split('\n').filter(line =>
+          !/^\s*\|?\s*Thing that changes\s*\|/i.test(line)).join('');
+        if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section.');
+        if (governance.requireCommands !== false && !state.commands.test) problems.push('Configure a test command.');
+        for (const name of Object.keys(state.commands)) if (!state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
+      }
     }
     if (target === 'implement' && !runSince(testCommand(), c.effectiveEnter(state, 'tests')).some(run => run.exitCode !== 0)) {
       problems.push('Record a failing test run in tests before implementation.');
@@ -131,10 +167,12 @@ function context(root, state) {
     }
     if (target === 'verify' && enforced) {
       for (const name of ['code-review', ...(security().required ? ['security-review'] : [])]) {
-        if (!activeSince('skill', name, sinceImplement).length) problems.push('Run ' + name + ' since implement.');
+        const since = state.track === 'bugfix' && name === 'code-review' ? 'review' : 'implement';
+        const started = since === 'review' ? c.enteredAt(state, 'review') || sinceImplement : sinceImplement;
+        if (!activeSince('skill', name, started).length) problems.push('Run ' + name + ' since ' + since + '.');
       }
     }
-    if (['docs', 'final'].includes(target) && enforced) {
+    if (['docs', 'final'].includes(target) && enforced && state.track !== 'bugfix') {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
       else if (verifier.fingerprint !== c.codeFingerprint(root)) problems.push('Code changed after requirements-verifier; rerun it.');
@@ -147,27 +185,39 @@ function context(root, state) {
       }
       const deletions = section(plan(), 'Deletions');
       for (const item of c.scopeFiles(root, state.base)) {
-        if (item.status === 'D' && !deletions.split(/\r?\n/).some(line =>
-          line.split(/[`|]/).some(cell => cell.trim().replace(/^[-*]\s+/, '') === item.path)
-          || line.trim().replace(/^[-*]\s+/, '').startsWith(item.path + ':'))) problems.push('Unplanned deletion: ' + item.path);
+        if (item.status === 'D' && state.track === 'bugfix') {
+          problems.push('bugfix track cannot delete files; run PHASE track standard');
+        } else if (item.status === 'D' && !deletions.split(/\r?\n/).some(line =>
+            line.split(/[`|]/).some(cell => cell.trim().replace(/^[-*]\s+/, '') === item.path)
+            || line.trim().replace(/^[-*]\s+/, '').startsWith(item.path + ':'))) problems.push('Unplanned deletion: ' + item.path);
       }
     }
     if (target === 'reported' && !fs.existsSync(c.workflow(root, c.reportName(state)))) problems.push('Write the final report first.');
     return problems;
   }
-  return { root, state, config, governance, scope, security, phaseStart, ask, refactorSkip, lightReopen,
+  return { root, state, config, governance, scope, security, bugfixProblem, budgetStatus, budgetProblem, reviewModel, phaseStart, ask, refactorSkip, lightReopen,
     activeSince, writeProblem, problemFor };
 }
 
 function status(ctx) {
   const { state, governance } = ctx;
   const nextPhase = c.PHASES[phaseIndex(state.phase) + 1] || null;
+  const budget = ctx.budgetStatus();
+  const blockingNextPhase = nextPhase ? [...ctx.writeProblem(), ...ctx.problemFor(nextPhase)] : [];
+  const budgetIssue = ctx.budgetProblem(budget);
+  if (budgetIssue) blockingNextPhase.push(budgetIssue);
+  if (state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
+    const problem = ctx.bugfixProblem();
+    if (problem) blockingNextPhase.push(problem);
+  }
   return { ...state, reportFile: c.reportName(state), planFile: c.relative(ctx.root, planPath(ctx.root, state)),
     baselines: state.baseline, skippable: optional.filter(name => governance.skippable.includes(name)),
-    securityReview: ctx.security(), refactorMode: governance.refactor, nextPhase,
-    blockingNextPhase: nextPhase ? [...ctx.writeProblem(), ...ctx.problemFor(nextPhase)] : [] };
+    securityReview: ctx.security(), reviewModel: ctx.reviewModel(), refactorMode: governance.refactor, nextPhase,
+    ...(budget ? { budget } : {}), blockingNextPhase };
 }
 function skipReason(ctx, phase) {
+  if (ctx.state.track === 'bugfix' &&
+      ['clarify', 'plan', 'approved', 'refactor', 'run', 'verify', 'docs'].includes(phase)) return 'bugfix track';
   if (ctx.lightReopen() && ['refactor', 'review'].includes(phase)) return 'light reopen';
   if (!optional.includes(phase) || !ctx.governance.skippable.includes(phase)) return '';
   if (phase === 'refactor' && ctx.governance.refactor === 'always') return '';
@@ -209,6 +259,10 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
     save(ctx, false);
     return output(status(ctx));
   }
+  if (to > from && state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
+    const problem = ctx.bugfixProblem();
+    if (problem) fail(problem);
+  }
   if (flag === '--force' && !ctx.ask()) fail('A developer answer in the current phase is required for --force.');
   const auto = [];
   for (let i = from + 1; i < to; i++) {
@@ -218,6 +272,8 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
     auto.push([intermediate, why]);
   }
   const problems = [...ctx.writeProblem()];
+  const budgetProblem = ctx.budgetProblem();
+  if (budgetProblem) problems.push(budgetProblem);
   for (const [phase] of auto) if (!(phase === 'review' && ctx.lightReopen())) problems.push(...ctx.problemFor(phase));
   problems.push(...ctx.problemFor(target));
   if (problems.length && flag !== '--force') fail([...new Set(problems)].join('\n'));
@@ -254,6 +310,18 @@ function reopen(ctx, [reason, ...args]) {
   output(status(ctx));
 }
 
+function track(ctx, [target, ...args]) {
+  const { state } = ctx;
+  if (target !== 'standard' || args.length) fail('Use track standard.');
+  if (state.track !== 'bugfix') fail('track standard is only allowed from bugfix track.');
+  if (phaseIndex(state.phase) >= phaseIndex('final')) fail('track standard is only allowed before final.');
+  state.track = 'standard';
+  log(state, state.phase, { track: 'standard' });
+  if (phaseIndex(state.phase) > phaseIndex('plan')) return transition(ctx, 'set', ['plan']);
+  save(ctx);
+  output(status(ctx));
+}
+
 function commands(ctx, [method, name, command, ...extra]) {
   const { state } = ctx;
   if (method === 'show') return output(state.commands);
@@ -275,7 +343,8 @@ c.main(() => {
   if (method === 'scope') return output(ctx.scope());
   if (method === 'story') return console.log(ctx.state.story);
   if (method === 'commands') return commands(ctx, args);
+  if (method === 'track') return track(ctx, args);
   if (method === 'reopen') return reopen(ctx, args);
   if (['set', 'skip'].includes(method)) return transition(ctx, method, args);
-  fail('Use init, story, commands, set, skip, reopen, scope or status.');
+  fail('Use init, story, commands, set, skip, reopen, track, scope or status.');
 });
