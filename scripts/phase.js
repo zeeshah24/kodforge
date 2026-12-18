@@ -204,7 +204,8 @@ function context(root, state) {
         if (name !== 'test' && !state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
       }
       const lines = c.diffLines(root, state.base);
-      if (lines > governance.scaffoldMaxLines) {
+      const firstScaffold = !state.history.some(entry => entry.phase === 'tests');
+      if (firstScaffold && lines > governance.scaffoldMaxLines) {
         problems.push('Scaffold allows at most ' + governance.scaffoldMaxLines +
           ' production lines (now ' + lines + '); move feature code to implement.');
       }

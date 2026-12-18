@@ -235,6 +235,14 @@ test('green-field scaffold allows setup and requires a passing scaffold baseline
   put(r.cwd, 'tests/red.spec.js', '// red');
   refused(r.check('test'), /AssertionError: scaffold behavior is false/);
   assert.equal(r.advance('set', 'implement').phase, 'implement');
+  put(r.cwd, 'src/index.js', 'module.exports = true;\n' + Array(50).fill('// feature').join('\n') + '\n');
+  okay(r.check('test'));
+  r.advance('set', 'plan');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'scaffold');
+  okay(r.check('--baseline'));
+  assert.equal(r.advance('set', 'tests').phase, 'tests');
 });
 
 test('green-field scaffold rejects missing or failing test baselines, missing command baselines, and oversized code', () => {
