@@ -28,6 +28,7 @@ Then install and use Kodforge:
 /kodforge:feature TEAM-123 --light
 /kodforge:reopen "Handle a missed case" --to tests
 /kodforge:usage
+/kodforge:metrics
 ```
 
 Start from the target repository root. Ignore `.kodforge*` in that repository before running the workflow. Keep evidence and archived runs local; do not stage them. Runs stop for plan approval before tests. Fast track skips only configured optional phases. A reopen retains the previous report and bumps its version; kick it back to plan to reapprove scope. The plugin only commits with approval and never pushes.
@@ -120,6 +121,10 @@ For a team-only rollout, put `extraKnownMarketplaces` and `enabledPlugins` in th
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 
 Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error during an active workflow; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
+
+## Measurable DX
+
+Kodforge records local run time, developer waiting, token-cost estimates, test-first evidence, implementer escalations, gate blocks, overrides, skips, scope and requirement coverage. Use `/kodforge:metrics` to total current and archived runs. Metrics are stored only in `.kodforge*/` in your repo; nothing is sent anywhere.
 
 ## Limits
 

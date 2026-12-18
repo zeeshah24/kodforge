@@ -13,6 +13,11 @@ function transcripts(dir) {
     return item.isFile() && item.name.endsWith('.jsonl') ? [file] : [];
   });
 }
+function transcriptFiles(root) {
+  const claudeConfig = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  const project = path.join(claudeConfig, 'projects', root.replace(/[^a-z0-9]/gi, '-'));
+  return { project, files: transcripts(project) };
+}
 const empty = () => ({ messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, cost: 0, unpricedMessages: 0 });
 function add(group, key, values) {
   const target = group[key] ||= empty();
@@ -20,9 +25,7 @@ function add(group, key, values) {
 }
 function estimateRun(root, state, config = c.loadConfig(root)) {
   const pricing = config.pricing;
-  const claudeConfig = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
-  const project = path.join(claudeConfig, 'projects', root.replace(/[^a-z0-9]/gi, '-'));
-  const files = transcripts(project);
+  const { project, files } = transcriptFiles(root);
   if (!files.length) return { available: false, usd: null, project };
   const history = state.history.map(entry => ({ ...entry, time: Date.parse(entry.ts) }));
   const messages = new Map();
@@ -62,4 +65,4 @@ function estimateRun(root, state, config = c.loadConfig(root)) {
   return { available: true, usd: stats.totals.cost, project, stats };
 }
 
-module.exports = { estimateRun };
+module.exports = { estimateRun, transcriptFiles };

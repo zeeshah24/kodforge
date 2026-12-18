@@ -21,7 +21,7 @@ const mutators = /^(?:tee|mv|cp|rm|rename|install|truncate|touch|dd|ln|del|erase
 const evaluators = /^(?:node|python[23]?(?:\.\d+)?|perl|ruby|php|pwsh|powershell)$/i;
 function mentionsProtected(text) {
   const normal = text.replace(/\\\\/g, '\\').replace(/\\/g, '/');
-  return /(?:^|[\/\s"'=:])(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)(?=$|[\/\s"',;)])/i.test(normal)
+  return /(?:^|[\/\s"'=:])(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)(?=$|[\/\s"',;)])/i.test(normal)
     || /(?:^|[\/\s"'=:])\.claude\/(?:settings[^/\s"']*\.json|hooks(?:\/|$|[\s"']))/i.test(normal);
 }
 function rootConfigPath(root, cwd, file) {

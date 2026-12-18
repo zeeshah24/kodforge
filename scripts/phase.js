@@ -148,7 +148,7 @@ function context(root, state) {
     const after = c.snapshot(root);
     const committedInFinal = state.phase === 'final' && state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
     const paths = c.changedBetween(before, after).filter(rel => {
-      if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)$/i.test(rel)) return false;
+      if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)$/i.test(rel)) return false;
       // Git status drops the committed paths after the developer-approved final commit.
       if (committedInFinal && !Object.hasOwn(after, rel)) {
         const blob = c.git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
@@ -304,7 +304,10 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   }
   if (to > from && state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
     const problem = ctx.bugfixProblem();
-    if (problem) fail(problem);
+    if (problem) {
+      c.appendJsonl(c.workflow(root, 'gate-log.jsonl'), { ts: now(), phase: state.phase, target, problems: [problem] });
+      fail(problem);
+    }
   }
   if (flag === '--force' && !ctx.ask()) fail('A developer answer in the current phase is required for --force.');
   const auto = [];
@@ -319,7 +322,11 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (budgetProblem) problems.push(budgetProblem);
   for (const [phase] of auto) if (!(phase === 'review' && ctx.lightReopen())) problems.push(...ctx.problemFor(phase));
   problems.push(...ctx.problemFor(target));
-  if (problems.length && flag !== '--force') fail([...new Set(problems)].join('\n'));
+  if (problems.length && flag !== '--force') {
+    const uniqueProblems = [...new Set(problems)];
+    c.appendJsonl(c.workflow(root, 'gate-log.jsonl'), { ts: now(), phase: state.phase, target, problems: uniqueProblems });
+    fail(uniqueProblems.join('\n'));
+  }
   if (flag === '--force') state.overrides.push({ phase: target, reason, problem: [...new Set(problems)].join('\n'), askedDeveloper: true, ts: now() });
   for (const [phase, why] of auto) move(ctx, phase, why);
   move(ctx, target, method === 'skip' ? flag : '');
@@ -327,6 +334,8 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (target === 'reported') {
     const result = spawnSync(process.execPath, [path.join(__dirname, 'usage.js'), '--write'], { cwd: root, encoding: 'utf8' });
     if (result.status !== 0 && result.stderr) process.stderr.write(result.stderr);
+    const metrics = spawnSync(process.execPath, [path.join(__dirname, 'metrics.js'), '--write'], { cwd: root, encoding: 'utf8' });
+    if (metrics.status !== 0 && metrics.stderr) process.stderr.write(metrics.stderr);
   }
   output(status(ctx));
 }

@@ -23,7 +23,8 @@ hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, r
     Object.assign(row, { kind: 'skill', name: input.skill.split(':').at(-1), fingerprint: c.codeFingerprint(root) });
   } else if (['Agent', 'Task'].includes(tool) && input.subagent_type && typeof result !== 'string' &&
       (!result?.status || result.status === 'completed')) {
-    Object.assign(row, { kind: 'agent', name: input.subagent_type.split(':').at(-1), fingerprint: c.codeFingerprint(root) });
+    Object.assign(row, { kind: 'agent', name: input.subagent_type.split(':').at(-1), model: input.model || null,
+      fingerprint: c.codeFingerprint(root) });
   } else return;
   c.appendActivity(root, row);
 }, { onError: 'report' });
