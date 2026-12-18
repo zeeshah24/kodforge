@@ -52,7 +52,7 @@ function init([feature, ...args]) {
   const dir = c.workflow(root, '');
   let previous = null;
   let previousReadError = null;
-  if (c.findRoot(root) === root) {
+  if (fs.existsSync(c.workflow(root, 'state.json'))) {
     try { previous = c.readState(root); }
     catch (error) { previousReadError = error; }
   }

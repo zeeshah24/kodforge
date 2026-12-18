@@ -22,7 +22,10 @@ function git(root, args, input) {
   const result = spawnSync('git', args, { cwd: root, input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   return result.status === 0 ? result.stdout : null;
 }
-const repoRoot = cwd => git(cwd, ['rev-parse', '--show-toplevel'])?.trim() || null;
+const repoRoot = cwd => {
+  const root = git(cwd, ['rev-parse', '--show-toplevel'])?.trim();
+  return root ? path.resolve(root) : null;
+};
 function loadConfig(root) {
   const file = path.join(root, 'kodforge.config.json');
   return fs.existsSync(file) ? merge(defaults, JSON.parse(fs.readFileSync(file, 'utf8'))) : defaults;

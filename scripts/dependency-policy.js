@@ -16,11 +16,15 @@ function setting(file, keys) {
   const pattern = new RegExp('^(?:' + keys + ')\\s*[:=]\\s*(.*)$', 'i');
   return lines(file).map(line => line.match(pattern)?.[1]).filter(Boolean).map(unquote).at(-1);
 }
+function realPath(value) {
+  try { return fs.realpathSync.native(path.resolve(value)); } catch { return path.resolve(value); }
+}
 function upwards(cwd, root) {
   const dirs = [];
-  for (let dir = cwd;; dir = path.dirname(dir)) {
+  const rootPath = realPath(root);
+  for (let dir = realPath(cwd);; dir = path.dirname(dir)) {
     dirs.push(dir);
-    if (dir === root || dir === path.dirname(dir)) return dirs.reverse();
+    if (dir === rootPath || dir === path.dirname(dir)) return dirs.reverse();
   }
 }
 function effective(eco, env, root, cwd, tool) {

@@ -189,7 +189,7 @@ function median(values) {
 function aggregate(root) {
   const runs = [];
   let skipped = 0;
-  if (c.findRoot(root) === root) runs.push(buildMetrics(root, c.readState(root), c.loadConfig(root)));
+  if (fs.existsSync(c.workflow(root, 'state.json'))) runs.push(buildMetrics(root, c.readState(root), c.loadConfig(root)));
   else {
     const current = path.join(root, '.kodforge', 'metrics.json');
     if (fs.existsSync(current)) {
