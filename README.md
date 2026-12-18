@@ -111,7 +111,7 @@ For a team-only rollout, put `extraKnownMarketplaces` and `enabledPlugins` in th
 | Docs / final | Completed requirements verifier with a matching code fingerprint. |
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 
-Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
+Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error during an active workflow; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
 
 ## Limits
 
