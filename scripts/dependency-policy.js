@@ -123,4 +123,4 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, activeRoot) => {
     const problem = assess(command, policy, root, cwd);
     if (problem) return deny(problem);
   }
-});
+}, { onError: 'deny-always' });

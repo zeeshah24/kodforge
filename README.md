@@ -105,6 +105,8 @@ For a team-only rollout, put `extraKnownMarketplaces` and `enabledPlugins` in th
 | Docs / final | Completed requirements verifier with a matching code fingerprint. |
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 
+Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
+
 ## Limits
 
 Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.

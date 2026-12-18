@@ -55,4 +55,4 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
       return deny(phase + ': workflow state, evidence and Claude settings are protected; use the workflow scripts.');
     }
   }
-});
+}, { onError: 'deny' });

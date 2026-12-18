@@ -7,4 +7,4 @@ hook(({ tool_name: tool = '' }, cwd, root, state) => {
   if (state && state.phase !== 'reported' && /atlassian/i.test(tool) && write.test(tool.split('__').at(-1))) {
     deny('Atlassian tools are read-only during an active workflow.');
   }
-});
+}, { onError: 'deny' });

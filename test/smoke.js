@@ -82,9 +82,20 @@ test('linear navigation, backward moves, story keys and unfinished archive', () 
   assert.equal(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge-TEAM_1-42/state.json'))).closed.unfinished, true);
 });
 
-test('approval refuses missing answer, Consumers, test and baseline; rejects Change', () => {
+test('approval requires a human answer and refuses missing Consumers, test and baseline', () => {
   const r = repo();
   r.init(); r.enterPlan(); r.plan('| Thing that changes | Consumer path:line | What happens |\n| --- | --- | --- |');
+  r.hook('log-activity', 'AskUserQuestion', { answers: { 'Approve the kodforge plan?': 'Approve' } }, {});
+  refused(r.phase('set', 'approved'), /approval is not recorded/);
+  r.hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Approve the kodforge plan?': 'Approve' }, afkTimeoutMs: 60000 });
+  refused(r.phase('set', 'approved'), /approval is not recorded/);
+  r.hook('log-activity', 'AskUserQuestion', {}, {
+    answers: { 'Approve the kodforge plan?': 'Approve' },
+    annotations: { 'Approve the kodforge plan?': { unanswered: 'skipped' } }
+  });
+  refused(r.phase('set', 'approved'), /approval is not recorded/);
+  r.approve('[No preference]');
+  refused(r.phase('set', 'approved'), /approval is not recorded/);
   refused(r.phase('set', 'approved'), /Developer plan approval/);
   r.approve('Change');
   refused(r.phase('set', 'approved'), /Developer plan approval/);
@@ -308,6 +319,56 @@ test('dependency policy checks allowed names, effective registry, foreign flags 
   denied(run('python -m pip install package --index-url https://outside.example'));
   put(r.cwd, 'NuGet.Config', '<configuration><packageSources><clear/><add key="Company" value="https://company.codeartifact.example/v3/index.json"/><add key="Other" value="https://outside.example/v3/index.json"/></packageSources></configuration>');
   denied(run('dotnet add package Something'));
+});
+
+test('hook errors deny guard calls and report or open other hook failures', () => {
+  const plan = repo();
+  plan.init();
+  put(plan.cwd, '.kodforge/state.json', '{');
+  const planError = cli(plan.cwd, 'plan-gate', [], { cwd: plan.cwd, tool_name: 'Bash', tool_input: {} });
+  assert.equal(planError.status, 0, planError.stderr);
+  denied(planError.stdout);
+
+  const jira = repo();
+  jira.init();
+  put(jira.cwd, '.kodforge/state.json', '{');
+  const jiraError = cli(jira.cwd, 'jira-readonly', [], { cwd: jira.cwd, tool_name: 'Bash' });
+  assert.equal(jiraError.status, 0, jiraError.stderr);
+  denied(jiraError.stdout);
+
+  const malformed = repo();
+  const rawHook = (cwd, file) => spawnSync(process.execPath, [path.join(scripts, file + '.js')],
+    { cwd, input: '{', encoding: 'utf8' });
+  const malformedPlan = rawHook(plan.cwd, 'plan-gate');
+  assert.equal(malformedPlan.status, 0, malformedPlan.stderr);
+  denied(malformedPlan.stdout);
+  const outside = fs.mkdtempSync(path.join(temp, 'outside-'));
+  const outsidePlan = rawHook(outside, 'plan-gate');
+  assert.equal(outsidePlan.status, 1);
+  assert.equal(outsidePlan.stdout, '');
+
+  put(malformed.cwd, 'kodforge.config.json', '{');
+  const dependency = cli(malformed.cwd, 'dependency-policy', [], {
+    cwd: malformed.cwd, tool_name: 'Bash', tool_input: { command: 'npm install missing' }
+  });
+  assert.equal(dependency.status, 0, dependency.stderr);
+  denied(dependency.stdout);
+
+  const evidence = repo();
+  evidence.init();
+  fs.mkdirSync(path.join(evidence.cwd, '.kodforge/activity.jsonl'));
+  const activity = cli(evidence.cwd, 'log-activity', [], {
+    cwd: evidence.cwd, tool_name: 'AskUserQuestion', tool_response: { answers: { Question: 'Yes' } }
+  });
+  assert.equal(activity.status, 2, activity.stdout + activity.stderr);
+  assert.match(activity.stderr, /evidence was not recorded/);
+
+  const stop = repo();
+  stop.init();
+  put(stop.cwd, '.kodforge/state.json', '{');
+  const stopError = cli(stop.cwd, 'stop-check', [], { cwd: stop.cwd, stop_hook_active: false });
+  assert.equal(stopError.status, 1);
+  assert.doesNotMatch(stopError.stdout, /decision["']?\s*:\s*["']block/);
 });
 
 test('Stop only blocks once and Jira read-only is scoped to active phases', () => {
