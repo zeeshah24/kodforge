@@ -299,6 +299,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (method === 'skip' && target === 'refactor' && governance.refactor === 'always') fail('Refactor mode always forbids skipping.');
   if (method === 'skip' && target === 'clarify' && state.track !== 'fast' && governance.enforceActivity !== false &&
     !ctx.activeSince('agent', 'req-analyst', ctx.phaseStart()).length) fail('Run req-analyst before skipping clarify.');
+  if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs.');
   if (to < from) {
     // Keep the previous snapshot so a forbidden edit cannot be laundered by backtracking past its gate.
     const before = c.loadSnapshot(root);

@@ -285,6 +285,7 @@ test('run-tests refuses baselines outside green-field scaffold', () => {
 test('red gate refuses no runs and passing runs, then allows real failure', () => {
   const r = repo();
   r.toTests();
+  refused(r.phase('set', 'scaffold'), /only for green-field runs/);
   refused(r.phase('set', 'implement'), /failing test run/);
   okay(r.check('test'));
   refused(r.phase('set', 'implement'), /failing test run/);
