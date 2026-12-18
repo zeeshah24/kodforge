@@ -20,6 +20,7 @@
     "requireCommands": true,
     "skipRefactorBelowLines": 120,
     "bugfixMaxLines": 50,
+    "scaffoldMaxLines": 40,
     "smallChangeLines": 50,
     "refactor": "auto",
     "securityReview": "risk-based",

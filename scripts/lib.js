@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const PHASES = 'explore clarify plan approved tests implement refactor run review verify docs final reported'.split(' ');
+const PHASES = 'explore clarify plan approved scaffold tests implement refactor run review verify docs final reported'.split(' ');
 const workflow = (root, file) => path.join(root, '.kodforge', file);
 const slug = value => value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'feature';
 const relative = (root, file) => path.relative(root, path.resolve(file)).split(path.sep).join('/');

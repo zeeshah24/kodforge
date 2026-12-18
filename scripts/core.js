@@ -36,6 +36,7 @@ function phaseAllows(phase, rel, extra = {}) {
   const config = extra.config || defaults;
   if (!rel || rel === '..' || rel.startsWith('../') || protectedPath(rel)) return false;
   if (isWorkflow(rel)) return true;
+  if (phase === 'scaffold') return true;
   if (['explore', 'clarify', 'plan'].includes(phase)) return /^docs\/plans\//i.test(rel);
   if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel, config) || (extra.manifests && isManifest(rel));
   if (['implement', 'refactor'].includes(phase)) return !isTestPath(rel, config);

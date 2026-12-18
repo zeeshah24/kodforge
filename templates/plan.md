@@ -10,6 +10,9 @@
 
 ## Approach
 
+## Stack and structure
+Green-field: language/framework, test runner, directory layout and the files scaffold creates. Existing repositories: n/a.
+
 ## Consumers
 | Thing that changes | Consumer path:line | What happens |
 | --- | --- | --- |
