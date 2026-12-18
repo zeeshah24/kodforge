@@ -24,13 +24,8 @@ function mentionsProtected(text) {
   return /(?:^|[\/\s"'=:])(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)(?=$|[\/\s"',;)])/i.test(normal)
     || /(?:^|[\/\s"'=:])\.claude\/(?:settings[^/\s"']*\.json|hooks(?:\/|$|[\s"']))/i.test(normal);
 }
-function rootConfigPath(root, cwd, file) {
-  return path.resolve(cwd, file) === path.resolve(root, 'kodforge.config.json');
-}
-function mentionsRootConfig(root, cwd, text) {
-  const normal = text.replace(/\\/g, '/');
-  return (normal.match(/(?:[^\s"'=:,;()]*\/)?kodforge\.config\.json/ig) || [])
-    .some(file => rootConfigPath(root, cwd, file));
+function mentionsRootConfig(text) {
+  return /(?:^|[\/\s"'=:])kodforge\.config\.json(?=$|[\s"',;)])/i.test(text.replace(/\\/g, '/'));
 }
 function editPath(root, cwd, file) {
   const absolute = path.resolve(cwd, file);
@@ -62,9 +57,10 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
       const problem = gitProblem(args, phase);
       if (problem) return deny(phase + ': ' + problem);
     }
+    const gitVerb = name === 'git' ? args[skipOptions(args, gitOptions)] : '';
     const writes = mutators.test(name) || (['sed', 'perl'].includes(name) && args.some(arg => /^-[^-]*i/.test(arg)))
-      || (evaluators.test(name) && args.some(arg => /^-[^-]*[ec]/i.test(arg))) || name === 'git' && /^(?:restore|checkout|rm|mv)$/.test(args[0] || '');
-    if (redirects.some(file => rootConfigPath(root, cwd, file)) || writes && args.some(arg => mentionsRootConfig(root, cwd, arg))) {
+      || (evaluators.test(name) && args.some(arg => /^-[^-]*[ec]/i.test(arg))) || name === 'git' && /^(?:restore|checkout|rm|mv)$/.test(gitVerb);
+    if (redirects.some(mentionsRootConfig) || writes && args.some(mentionsRootConfig)) {
       return deny('ask the developer to change kodforge.config.json outside Claude');
     }
     if (redirects.some(mentionsProtected) || (writes && args.some(mentionsProtected))) {
