@@ -62,8 +62,9 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
       const problem = gitProblem(args, phase);
       if (problem) return deny(phase + ': ' + problem);
     }
+    const gitVerb = name === 'git' ? args[skipOptions(args, gitOptions)] : '';
     const writes = mutators.test(name) || (['sed', 'perl'].includes(name) && args.some(arg => /^-[^-]*i/.test(arg)))
-      || (evaluators.test(name) && args.some(arg => /^-[^-]*[ec]/i.test(arg))) || name === 'git' && /^(?:restore|checkout|rm|mv)$/.test(args[0] || '');
+      || (evaluators.test(name) && args.some(arg => /^-[^-]*[ec]/i.test(arg))) || name === 'git' && /^(?:restore|checkout|rm|mv)$/.test(gitVerb);
     if (redirects.some(file => rootConfigPath(root, cwd, file)) || writes && args.some(arg => mentionsRootConfig(root, cwd, arg))) {
       return deny('ask the developer to change kodforge.config.json outside Claude');
     }
