@@ -505,6 +505,32 @@ test('bugfix eligibility reports the 50-line cap and track standard returns to p
   refused(r.phase('set', 'approved'), /Developer plan approval is not recorded/);
 });
 
+test('track standard preserves a pre-switch bugfix failure but not a standard pre-tests failure', () => {
+  const r = repo();
+  bugfixToImplement(r);
+  put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
+  okay(r.check('test'));
+  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines/);
+  r.advance('track', 'standard');
+  r.plan();
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+
+  const standard = repo();
+  standard.init();
+  standard.configured();
+  put(standard.cwd, 'tests/red.spec.js', '// red');
+  refused(standard.check('test'), /AssertionError/);
+  fs.rmSync(path.join(standard.cwd, 'tests/red.spec.js'));
+  standard.enterPlan();
+  standard.approve();
+  standard.advance('set', 'approved');
+  standard.advance('set', 'tests');
+  refused(standard.phase('set', 'implement'), /failing test run in tests/);
+});
+
 test('bugfix track refuses security paths and tracked deletions', () => {
   const security = repo();
   bugfixToImplement(security);
@@ -540,6 +566,21 @@ test('budget blocks forward moves at the cap but permits backward moves', () => 
   assert.ok(status.budget.spentUsd >= status.budget.maxUsd);
   refused(cli(r.cwd, 'phase', ['set', 'plan'], null, env), /Budget of \$1 reached/);
   assert.equal(JSON.parse(okay(cli(r.cwd, 'phase', ['set', 'explore'], null, env))).phase, 'explore');
+});
+
+test('developer can raise the budget in clarify before continuing to plan', () => {
+  const r = repo({ budget: { maxUsd: 1 } });
+  r.init();
+  r.advance('set', 'clarify');
+  const configDir = fs.mkdtempSync(path.join(temp, 'claude-budget-'));
+  writeCostTranscript(r, configDir, 300000);
+  const env = { CLAUDE_CONFIG_DIR: configDir };
+  refused(cli(r.cwd, 'phase', ['set', 'plan'], null, env), /Budget of \$1 reached/);
+  const configPath = path.join(r.cwd, 'kodforge.config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  config.budget.maxUsd = 100;
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  assert.equal(JSON.parse(okay(cli(r.cwd, 'phase', ['set', 'plan'], null, env))).phase, 'plan');
 });
 
 test('budget warns at 80 percent and missing transcripts never block', () => {
@@ -614,7 +655,9 @@ test('edit hooks enforce paths with nested cwd; protect state, logs and settings
 test('shell hooks identify wrapped Git calls and protected writes, not quoted text/heredoc', () => {
   const r = repo();
   r.init();
-  for (const command of ['git push', 'git stash', 'git commit -m x', 'git add -A', 'git add .', 'sudo git push',
+  for (const command of ['git push', 'git stash', 'git commit -m x', 'git add -A', 'git add .', 'git -C . checkout -- kodforge.config.json',
+    'git -C sub checkout -- ../kodforge.config.json', 'cd sub && echo {} > ../kodforge.config.json',
+    'git -c a=b restore .kodforge/state.json', 'sudo git push',
     'echo "$(git stash)"', 'sh -c "git add --all"', 'env A=1 time git -C . commit -m x', 'echo hi | xargs -n 1 git push',
     'echo hi > .kodforge/state.json', 'tee .kodforge/activity.jsonl', "sed -i 's/a/b/' .kodforge/state.json",
     'mv state.json state.old', 'cp foo .kodforge/test-runs.jsonl', 'rm .kodforge/snapshot.json',

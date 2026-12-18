@@ -133,6 +133,15 @@ function context(root, state) {
     return rows;
   };
   const testCommand = () => state.commands.test ? 'test' : null;
+  function hasFailingTestRun() {
+    if (runSince(testCommand(), c.effectiveEnter(state, 'tests')).some(run => run.exitCode !== 0)) return true;
+    if (!state.commands.test) return false;
+    const switchEntry = state.history.findLast(entry => entry.track === 'standard');
+    if (!switchEntry) return false;
+    const testsEntry = state.history.findLast(entry => entry.phase === 'tests' && entry.ts < switchEntry.ts);
+    return !!testsEntry && runSince('test', testsEntry.ts).some(run =>
+      run.phase === 'tests' && run.ts <= switchEntry.ts && run.exitCode !== 0);
+  }
   const locks = () => config.dependencyPolicy.enabled ? c.lockfileViolations(root,
     new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm) : [];
   const plan = () => fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
@@ -149,6 +158,7 @@ function context(root, state) {
     const committedInFinal = state.phase === 'final' && state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
     const paths = c.changedBetween(before, after).filter(rel => {
       if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)$/i.test(rel)) return false;
+      if (rel === 'kodforge.config.json') return false;
       // Git status drops the committed paths after the developer-approved final commit.
       if (committedInFinal && !Object.hasOwn(after, rel)) {
         const blob = c.git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
@@ -199,7 +209,7 @@ function context(root, state) {
           ' production lines (now ' + lines + '); move feature code to implement.');
       }
     }
-    if (target === 'implement' && !runSince(testCommand(), c.effectiveEnter(state, 'tests')).some(run => run.exitCode !== 0)) {
+    if (target === 'implement' && !hasFailingTestRun()) {
       problems.push('Record a failing test run in tests before implementation.');
     }
     if (['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
