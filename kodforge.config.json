@@ -87,7 +87,7 @@
     }
   },
   "testPaths": [
-    "**/{tests,Tests,test,Test,__tests__,__mocks__,e2e,e2e-live,fixtures,Fixtures,testdata,*.Tests,*.UnitTests,*.IntegrationTests}/**",
+    "**/{tests,Tests,test,Test,__tests__,__mocks__,__fixtures__,e2e,e2e-live,fixtures,Fixtures,testdata,testData,TestData,*.Tests,*.UnitTests,*.IntegrationTests}/**",
     "**/*.{test,spec}.{js,jsx,ts,tsx,mjs,mjsx,cjs,cjsx,mts,cts}",
     "**/*{Test,Tests}.cs",
     "**/{vitest,jest,playwright}{,.*}.config.*",

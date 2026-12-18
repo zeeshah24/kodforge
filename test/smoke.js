@@ -340,7 +340,7 @@ test('test path globs distinguish production casing from test suffixes', () => {
   for (const file of ['Audit.java', 'Credit.kt', 'Manifest.java', 'Latest.cs']) {
     assert.equal(core.isTestPath(file, config), false, file);
   }
-  for (const file of ['AuditIT.java', 'FooTest.kt', 'FooTests.cs', 'src/Foo.Tests/Bar.cs', 'Tests/x.cs']) {
+  for (const file of ['AuditIT.java', 'FooTest.kt', 'FooTests.cs', 'src/Foo.Tests/Bar.cs', 'Tests/x.cs', 'src/testData/a.json', 'TestData/b.json', '__fixtures__/c.js']) {
     assert.equal(core.isTestPath(file, config), true, file);
   }
 });
