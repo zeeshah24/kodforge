@@ -1,0 +1,52 @@
+name: Bug report
+description: Report a reproducible Kodforge issue.
+title: ""
+labels: []
+body:
+  - type: input
+    id: kodforge_version
+    attributes:
+      label: Kodforge version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: claude_code_version
+    attributes:
+      label: Claude Code version
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11, macOS 15, Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: stack
+    attributes:
+      label: Language and stack
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Include the error or unexpected behavior; do not include credentials or sensitive logs.
+    validations:
+      required: true
+  - type: input
+    id: phase
+    attributes:
+      label: Current .kodforge/state.json phase
+      description: Share only the phase value, not the full state file.
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ...\n2. ..."
+    validations:
+      required: true

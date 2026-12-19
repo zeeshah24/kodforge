@@ -10,7 +10,7 @@ const { test, after } = require('node:test');
 const core = require('../scripts/core');
 const { buildMetrics } = require('../scripts/metrics');
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-'));
+const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-')));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const scripts = path.join(__dirname, '..', 'scripts');
 const cli = (cwd, file, args = [], input, env) => spawnSync(process.execPath, [path.join(scripts, file + '.js'), ...args],
@@ -125,6 +125,12 @@ function writeCostTranscript(r, configDir, inputTokens) {
     message: { id: 'synthetic-budget-message', model: 'claude-opus-5-5',
       usage: { input_tokens: inputTokens, output_tokens: 0 } } }) + '\n');
 }
+
+test('repoRoot returns a native resolved path', () => {
+  const r = repo();
+  const root = core.repoRoot(r.cwd);
+  assert.equal(root, path.resolve(root));
+});
 
 test('linear navigation, backward moves, story keys and unfinished archive', () => {
   const r = repo();

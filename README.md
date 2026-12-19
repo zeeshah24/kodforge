@@ -148,6 +148,10 @@ Update via Claude Code's plugin manager then run `/reload-plugins` or restart. A
 
 Script acceptance: `node test/smoke.js`. Plugin manifests: `claude plugin validate .`.
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and release guidance, and [CHANGELOG.md](CHANGELOG.md) for release notes.
+
 ## License
 
 Kodforge is licensed under the [Apache License 2.0](LICENSE).
