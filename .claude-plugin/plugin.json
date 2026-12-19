@@ -1,9 +1,31 @@
 {
   "name": "kodforge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "Apache-2.0",
-  "description": "Evidence-gated, test-first feature development for existing repositories",
+  "displayName": "Kodforge",
+  "description": "Evidence-gated, test-first AI development workflow for existing and new repositories",
   "author": {
     "name": "Kodforge contributors"
+  },
+  "keywords": [
+    "tdd",
+    "workflow",
+    "ai-dlc",
+    "code-review",
+    "brownfield",
+    "greenfield",
+    "jira",
+    "metrics"
+  ],
+  "homepage": "https://github.com/zeeshah24/kodforge#readme",
+  "repository": "https://github.com/zeeshah24/kodforge",
+  "documentationUrl": "https://github.com/zeeshah24/kodforge#readme",
+  "supportUrl": "https://github.com/zeeshah24/kodforge/issues",
+  "privacyPolicyUrl": "https://github.com/zeeshah24/kodforge/blob/main/PRIVACY.md",
+  "icon": "./.claude-plugin/icon.png",
+  "network": {
+    "hosts": [
+      "*.atlassian.net"
+    ]
   }
 }
