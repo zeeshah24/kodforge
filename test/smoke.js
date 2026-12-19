@@ -70,6 +70,29 @@ function repo(config = {}) {
 }
 const denied = out => assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny');
 const allowed = out => assert.equal(out, '');
+function bugfixToImplement(r) {
+  r.init('--bugfix');
+  r.advance('commands', 'set', 'test', 'node check-fixture.js');
+  okay(r.check('--baseline'));
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+}
+function bugfixToReview(r) {
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'review');
+  r.skill('code-review');
+  okay(r.check('test'));
+}
+function writeCostTranscript(r, configDir, inputTokens) {
+  const project = path.join('projects', r.cwd.replace(/[^a-z0-9]/gi, '-'));
+  put(configDir, path.join(project, 'session.jsonl'), JSON.stringify({ type: 'assistant',
+    timestamp: new Date(Date.now() + 1000).toISOString(),
+    message: { id: 'synthetic-budget-message', model: 'claude-opus-5-5',
+      usage: { input_tokens: inputTokens, output_tokens: 0 } } }) + '\n');
+}
 
 test('linear navigation, backward moves, story keys and unfinished archive', () => {
   const r = repo();
@@ -274,6 +297,199 @@ test('reopen restricts phase and target, versions report and archives finished r
   assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge-fixture/state.json'))).closed.unfinished, false);
 });
 
+test('bugfix track skips planning, keeps test-first gates and reopens on the same track', () => {
+  const standard = repo();
+  assert.equal(standard.init().track, 'standard');
+  const r = repo();
+  const initialized = r.init('--bugfix');
+  assert.equal(initialized.track, 'bugfix');
+  r.advance('commands', 'set', 'test', 'node check-fixture.js');
+  okay(r.check('--baseline'));
+  const tests = r.advance('set', 'tests');
+  assert.deepEqual(tests.skips.filter(item => item.reason === 'bugfix track').map(item => item.phase),
+    ['clarify', 'plan', 'approved']);
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'review');
+  r.skill('code-review');
+  okay(r.check('test'));
+  const final = r.advance('set', 'final');
+  assert.equal(final.phase, 'final');
+  assert.deepEqual(final.skips.filter(item => item.reason === 'bugfix track').map(item => item.phase),
+    ['clarify', 'plan', 'approved', 'refactor', 'run', 'verify', 'docs']);
+  assert.equal(fs.readFileSync(path.join(r.cwd, '.kodforge/activity.jsonl'), 'utf8').includes('requirements-verifier'), false);
+  put(r.cwd, path.join('.kodforge', final.reportFile), '# Report\n');
+  r.advance('set', 'reported');
+  const reopened = r.advance('reopen', 'small follow-up');
+  assert.equal(reopened.phase, 'implement');
+  assert.equal(reopened.track, 'bugfix');
+});
+
+test('bugfix track requires a baseline before tests', () => {
+  const r = repo();
+  r.init('--bugfix');
+  r.advance('commands', 'set', 'test', 'node check-fixture.js');
+  refused(r.phase('set', 'tests'), /Record a baseline for test/);
+});
+
+test('bugfix verification requires code review after entering review', () => {
+  const r = repo();
+  bugfixToImplement(r);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.skill('code-review');
+  okay(r.check('test'));
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  refused(r.phase('set', 'final'), /Run code-review since review/);
+});
+
+test('bugfix eligibility reports the 50-line cap and track standard returns to plan', () => {
+  const r = repo();
+  bugfixToImplement(r);
+  put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
+  okay(r.check('test'));
+  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines.*now 60 lines/);
+  const status = JSON.parse(okay(r.phase('status')));
+  assert.ok(status.blockingNextPhase.some(problem => /Bugfix track allows at most 50 production lines.*now 60 lines/.test(problem)));
+  const standard = r.advance('track', 'standard');
+  assert.equal(standard.track, 'standard');
+  assert.equal(standard.phase, 'plan');
+  assert.equal(fs.existsSync(path.join(r.cwd, 'tests/red.spec.js')), true);
+  refused(r.phase('set', 'approved'), /Developer plan approval is not recorded/);
+});
+
+test('track standard preserves a pre-switch bugfix failure but not a standard pre-tests failure', () => {
+  const r = repo();
+  bugfixToImplement(r);
+  put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
+  okay(r.check('test'));
+  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines/);
+  r.advance('track', 'standard');
+  r.plan();
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+
+  const standard = repo();
+  standard.init();
+  standard.configured();
+  put(standard.cwd, 'tests/red.spec.js', '// red');
+  refused(standard.check('test'), /AssertionError/);
+  fs.rmSync(path.join(standard.cwd, 'tests/red.spec.js'));
+  standard.enterPlan();
+  standard.approve();
+  standard.advance('set', 'approved');
+  standard.advance('set', 'tests');
+  refused(standard.phase('set', 'implement'), /failing test run in tests/);
+});
+
+test('bugfix track refuses security paths and tracked deletions', () => {
+  const security = repo();
+  bugfixToImplement(security);
+  put(security.cwd, 'app.js', 'module.exports = true;\n');
+  put(security.cwd, 'src/auth/x.js', '// security');
+  okay(security.check('test'));
+  refused(security.phase('set', 'review'), /Bugfix track allows at most 50 production lines.*touched: src\/auth\/x\.js/);
+  assert.ok(JSON.parse(okay(security.phase('status'))).blockingNextPhase.some(problem => problem.includes('touched: src/auth/x.js')));
+
+  const deletion = repo();
+  bugfixToImplement(deletion);
+  bugfixToReview(deletion);
+  fs.rmSync(path.join(deletion.cwd, 'old.js'));
+  refused(deletion.phase('set', 'final'), /bugfix track cannot delete files; run PHASE track standard/);
+});
+
+test('bugfix and light tracks are exclusive; track standard requires bugfix mode', () => {
+  const r = repo();
+  refused(r.phase('init', 'fixture', '--bugfix', '--light'), /--bugfix and --light/);
+  r.init();
+  refused(r.phase('track', 'standard'), /only allowed from bugfix track/);
+});
+
+test('budget blocks forward moves at the cap but permits backward moves', () => {
+  const r = repo({ budget: { maxUsd: 1 } });
+  r.init();
+  r.advance('set', 'clarify');
+  const configDir = fs.mkdtempSync(path.join(temp, 'claude-budget-'));
+  writeCostTranscript(r, configDir, 300000);
+  const env = { CLAUDE_CONFIG_DIR: configDir };
+  const status = JSON.parse(okay(cli(r.cwd, 'phase', ['status'], null, env)));
+  assert.equal(status.budget.available, true);
+  assert.ok(status.budget.spentUsd >= status.budget.maxUsd);
+  refused(cli(r.cwd, 'phase', ['set', 'plan'], null, env), /Budget of \$1 reached/);
+  assert.equal(JSON.parse(okay(cli(r.cwd, 'phase', ['set', 'explore'], null, env))).phase, 'explore');
+});
+
+test('developer can raise the budget in clarify before continuing to plan', () => {
+  const r = repo({ budget: { maxUsd: 1 } });
+  r.init();
+  r.advance('set', 'clarify');
+  const configDir = fs.mkdtempSync(path.join(temp, 'claude-budget-'));
+  writeCostTranscript(r, configDir, 300000);
+  const env = { CLAUDE_CONFIG_DIR: configDir };
+  refused(cli(r.cwd, 'phase', ['set', 'plan'], null, env), /Budget of \$1 reached/);
+  const configPath = path.join(r.cwd, 'kodforge.config.json');
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  config.budget.maxUsd = 100;
+  fs.writeFileSync(configPath, JSON.stringify(config));
+  assert.equal(JSON.parse(okay(cli(r.cwd, 'phase', ['set', 'plan'], null, env))).phase, 'plan');
+});
+
+test('budget warns at 80 percent and missing transcripts never block', () => {
+  const warning = repo({ budget: { maxUsd: 1 } });
+  warning.init();
+  const warningConfig = fs.mkdtempSync(path.join(temp, 'claude-warning-'));
+  writeCostTranscript(warning, warningConfig, 200000);
+  const warningStatus = JSON.parse(okay(cli(warning.cwd, 'phase', ['status'], null,
+    { CLAUDE_CONFIG_DIR: warningConfig })));
+  assert.equal(warningStatus.budget.available, true);
+  assert.equal(warningStatus.budget.warning, true);
+  assert.ok(warningStatus.budget.spentUsd >= 0.8);
+
+  const missing = repo({ budget: { maxUsd: 1 } });
+  const emptyConfig = fs.mkdtempSync(path.join(temp, 'claude-empty-'));
+  const env = { CLAUDE_CONFIG_DIR: emptyConfig };
+  okay(cli(missing.cwd, 'phase', ['init', 'fixture'], null, env));
+  const status = JSON.parse(okay(cli(missing.cwd, 'phase', ['status'], null, env)));
+  assert.equal(status.budget.available, false);
+  assert.equal(JSON.parse(okay(cli(missing.cwd, 'phase', ['set', 'clarify'], null, env))).phase, 'clarify');
+});
+
+test('active workflow protects root config edits while non-workflow edits remain allowed', () => {
+  const r = repo();
+  r.init();
+  const edit = r.hook('plan-gate', 'Write', { file_path: 'kodforge.config.json' });
+  denied(edit);
+  assert.match(JSON.parse(edit).hookSpecificOutput.permissionDecisionReason,
+    /ask the developer to change kodforge\.config\.json outside Claude/);
+  const bash = r.hook('plan-gate', 'Bash', { command: 'echo {} > kodforge.config.json' });
+  denied(bash);
+  assert.match(JSON.parse(bash).hookSpecificOutput.permissionDecisionReason,
+    /ask the developer to change kodforge\.config\.json outside Claude/);
+
+  const outside = repo();
+  allowed(outside.hook('plan-gate', 'Write', { file_path: 'kodforge.config.json' }));
+  allowed(outside.hook('plan-gate', 'Bash', { command: 'echo {} > kodforge.config.json' }));
+});
+
+test('review model uses sonnet for small diffs and opus for large or security changes', () => {
+  const small = repo();
+  assert.equal(small.init().reviewModel, 'sonnet');
+  put(small.cwd, 'app.js', fs.readFileSync(path.join(small.cwd, 'app.js'), 'utf8') +
+    Array(60).fill('// production change').join('\n') + '\n');
+  assert.equal(small.advance('status').reviewModel, 'opus');
+
+  const security = repo();
+  security.init();
+  put(security.cwd, 'src/auth/x.js', '// security');
+  assert.equal(security.advance('status').reviewModel, 'opus');
+});
+
 test('edit hooks enforce paths with nested cwd; protect state, logs and settings', () => {
   const r = repo();
   r.init(); r.enterPlan();
@@ -296,7 +512,9 @@ test('edit hooks enforce paths with nested cwd; protect state, logs and settings
 test('shell hooks identify wrapped Git calls and protected writes, not quoted text/heredoc', () => {
   const r = repo();
   r.init();
-  for (const command of ['git push', 'git stash', 'git commit -m x', 'git add -A', 'git add .', 'sudo git push',
+  for (const command of ['git push', 'git stash', 'git commit -m x', 'git add -A', 'git add .', 'git -C . checkout -- kodforge.config.json',
+    'git -C sub checkout -- ../kodforge.config.json', 'cd sub && echo {} > ../kodforge.config.json',
+    'git -c a=b restore .kodforge/state.json', 'sudo git push',
     'echo "$(git stash)"', 'sh -c "git add --all"', 'env A=1 time git -C . commit -m x', 'echo hi | xargs -n 1 git push',
     'echo hi > .kodforge/state.json', 'tee .kodforge/activity.jsonl', "sed -i 's/a/b/' .kodforge/state.json",
     'mv state.json state.old', 'cp foo .kodforge/test-runs.jsonl', 'rm .kodforge/snapshot.json',

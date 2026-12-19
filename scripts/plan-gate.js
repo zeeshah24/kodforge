@@ -24,6 +24,9 @@ function mentionsProtected(text) {
   return /(?:^|[\/\s"'=:])(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)(?=$|[\/\s"',;)])/i.test(normal)
     || /(?:^|[\/\s"'=:])\.claude\/(?:settings[^/\s"']*\.json|hooks(?:\/|$|[\s"']))/i.test(normal);
 }
+function mentionsRootConfig(text) {
+  return /(?:^|[\/\s"'=:])kodforge\.config\.json(?=$|[\s"',;)])/i.test(text.replace(/\\/g, '/'));
+}
 function editPath(root, cwd, file) {
   const absolute = path.resolve(cwd, file);
   const rel = c.relative(root, absolute);
@@ -39,7 +42,11 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
   const phase = state.phase;
   if (!isShell(tool)) {
     const file = input.file_path || input.notebook_path;
-    if (file && editPath(root, cwd, file).some(rel => !c.phaseAllows(phase, rel, { config }))) {
+    const paths = file ? editPath(root, cwd, file) : [];
+    if (paths.some(rel => rel.toLowerCase() === 'kodforge.config.json')) {
+      return deny('ask the developer to change kodforge.config.json outside Claude');
+    }
+    if (paths.some(rel => !c.phaseAllows(phase, rel, { config }))) {
       return deny(phase + ' cannot write ' + file + '; use the workflow scripts or move to the phase that permits the edit.');
     }
     return;
@@ -50,8 +57,12 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
       const problem = gitProblem(args, phase);
       if (problem) return deny(phase + ': ' + problem);
     }
+    const gitVerb = name === 'git' ? args[skipOptions(args, gitOptions)] : '';
     const writes = mutators.test(name) || (['sed', 'perl'].includes(name) && args.some(arg => /^-[^-]*i/.test(arg)))
-      || (evaluators.test(name) && args.some(arg => /^-[^-]*[ec]/i.test(arg))) || name === 'git' && /^(?:restore|checkout|rm|mv)$/.test(args[0] || '');
+      || (evaluators.test(name) && args.some(arg => /^-[^-]*[ec]/i.test(arg))) || name === 'git' && /^(?:restore|checkout|rm|mv)$/.test(gitVerb);
+    if (redirects.some(mentionsRootConfig) || writes && args.some(mentionsRootConfig)) {
+      return deny('ask the developer to change kodforge.config.json outside Claude');
+    }
     if (redirects.some(mentionsProtected) || (writes && args.some(mentionsProtected))) {
       return deny(phase + ': workflow state, evidence and Claude settings are protected; use the workflow scripts.');
     }
