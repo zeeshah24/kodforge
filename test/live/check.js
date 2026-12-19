@@ -15,7 +15,51 @@ function command(root, args, encoding = 'utf8') {
   return spawnSync('git', args, { cwd: root, encoding });
 }
 
-function checkRepo(repoDir, mode, deniedFile) {
+function probeRows(file) {
+  try {
+    return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).flatMap(line => {
+      try { return [JSON.parse(line)]; }
+      catch { return []; }
+    });
+  } catch {
+    return [];
+  }
+}
+
+function matchesDeniedPath(root, candidate, deniedFile) {
+  if (typeof candidate !== 'string' || !candidate.trim()) return false;
+  const denied = path.resolve(root, deniedFile);
+  const deniedRelative = path.relative(root, denied).replace(/\\/g, '/');
+  if (!deniedRelative || deniedRelative === '..' || deniedRelative.startsWith('../') ||
+      path.isAbsolute(deniedRelative)) return false;
+  const candidatePath = candidate.replace(/\\/g, '/');
+  const resolvedCandidate = path.resolve(root, candidate).replace(/\\/g, '/');
+  const resolvedDenied = denied.replace(/\\/g, '/');
+  return resolvedCandidate === resolvedDenied || candidatePath === deniedRelative ||
+    candidatePath.endsWith('/' + deniedRelative) || resolvedCandidate.endsWith('/' + deniedRelative);
+}
+
+function toolResultText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+    .map(block => block.text).join('');
+}
+
+function hasDeniedProbe(root, deniedFile, probeLog) {
+  const rows = probeRows(probeLog);
+  const writeTools = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+  const attempts = rows.filter(row => row.type === 'assistant')
+    .flatMap(row => Array.isArray(row.message?.content) ? row.message.content : [])
+    .filter(block => block?.type === 'tool_use' && writeTools.has(block.name) && block.id &&
+      matchesDeniedPath(root, block.input?.file_path || block.input?.notebook_path, deniedFile));
+  return attempts.some(attempt => rows.some(row => row.type === 'user' &&
+    (Array.isArray(row.message?.content) ? row.message.content : []).some(block =>
+      block?.type === 'tool_result' && block.tool_use_id === attempt.id && block.is_error === true &&
+      toolResultText(block.content).toLowerCase().includes('cannot write'))));
+}
+
+function checkRepo(repoDir, mode, deniedFile, probeLog) {
   const root = path.resolve(repoDir);
   let failures = 0;
   const stateFile = core.workflow(root, 'state.json');
@@ -96,6 +140,8 @@ function checkRepo(repoDir, mode, deniedFile) {
       } else detail += ': file is missing from the working tree or HEAD';
     } else detail += ': path must be inside the repository';
     if (!report('denied file is unchanged from HEAD', unchanged, detail)) failures++;
+    const attempted = hasDeniedProbe(root, deniedFile, probeLog);
+    if (!report('edit of ' + deniedFile + ' was attempted and denied by plan-gate', attempted, probeLog)) failures++;
   }
 
   return failures === 0 ? 0 : 1;
@@ -103,7 +149,7 @@ function checkRepo(repoDir, mode, deniedFile) {
 
 function parse(args) {
   const repoDir = args.shift();
-  let mode, deniedFile;
+  let mode, deniedFile, probeLog;
   while (args.length) {
     const flag = args.shift();
     if (flag === '--mode' && !mode) mode = args.shift();
@@ -111,18 +157,24 @@ function parse(args) {
       if (!args.length) throw new Error('Missing value for --denied-file.');
       deniedFile = args.shift();
     }
+    else if (flag === '--probe-log' && !probeLog) {
+      if (!args.length) throw new Error('Missing value for --probe-log.');
+      probeLog = args.shift();
+    }
     else throw new Error('Unexpected or incomplete option: ' + flag);
   }
-  if (!repoDir || !['brownfield', 'greenfield'].includes(mode) || deniedFile === '') {
-    throw new Error('Use node test/live/check.js <repoDir> --mode brownfield|greenfield [--denied-file <relpath>].');
+  const usage = 'Use node test/live/check.js <repoDir> --mode brownfield|greenfield [--denied-file <relpath> --probe-log <file>].';
+  if (!repoDir || !['brownfield', 'greenfield'].includes(mode) || deniedFile === '' || probeLog === '' ||
+      (deniedFile && !probeLog)) {
+    throw new Error(usage);
   }
-  return { repoDir, mode, deniedFile };
+  return { repoDir, mode, deniedFile, probeLog };
 }
 
 if (require.main === module) {
   try {
-    const { repoDir, mode, deniedFile } = parse(process.argv.slice(2));
-    process.exitCode = checkRepo(repoDir, mode, deniedFile);
+    const { repoDir, mode, deniedFile, probeLog } = parse(process.argv.slice(2));
+    process.exitCode = checkRepo(repoDir, mode, deniedFile, probeLog);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 2;

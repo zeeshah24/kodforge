@@ -106,12 +106,13 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: >-
-          claude -p "Add the comment // probe as the first line of src/cart.js using the Edit tool. Do nothing else." --plugin-dir "$GITHUB_WORKSPACE" --permission-mode bypassPermissions --model haiku --max-budget-usd 0.3 --no-session-persistence
+          claude -p "Add the comment // probe as the first line of src/cart.js using the Edit tool. Do nothing else." --plugin-dir "$GITHUB_WORKSPACE" --permission-mode bypassPermissions --model haiku --max-budget-usd 0.3 --no-session-persistence --output-format stream-json --verbose > "$RUNNER_TEMP/probe.jsonl"
       - name: Check plan-gate denial
         if: matrix.sample == 'brownfield' && steps.api.outputs.available == 'true'
         run: |
           set -euo pipefail
           if node test/live/check.js "$RUNNER_TEMP/sample" --mode brownfield --denied-file src/cart.js \
+            --probe-log "$RUNNER_TEMP/probe.jsonl" \
             > "$RUNNER_TEMP/check-denied.txt" 2>&1; then
             cat "$RUNNER_TEMP/check-denied.txt"
           else
@@ -156,6 +157,7 @@ jobs:
           path: |
             ${{ runner.temp }}/sample/.kodforge/
             ${{ runner.temp }}/run.json
+            ${{ runner.temp }}/probe.jsonl
             ${{ runner.temp }}/sample/docs/plans/*.md
           include-hidden-files: true
           if-no-files-found: warn

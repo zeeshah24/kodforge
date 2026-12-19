@@ -132,6 +132,20 @@ function liveCheck(r, ...args) {
     { encoding: 'utf8' });
 }
 
+function writeProbeLog(name, filePath, result) {
+  const id = 'probe-edit-1';
+  const rows = ['not json'];
+  if (filePath !== null) rows.push(JSON.stringify({ type: 'assistant', message: { content: [
+    { type: 'tool_use', id, name: 'Edit', input: { file_path: filePath } }
+  ] } }));
+  if (result) rows.push(JSON.stringify({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: id, is_error: result.isError, content: result.content }
+  ] } }));
+  const file = path.join(temp, name);
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+  return file;
+}
+
 test('repoRoot returns a native resolved path', () => {
   const r = repo();
   const root = core.repoRoot(r.cwd);
@@ -221,12 +235,58 @@ test('live check passes a plan awaiting approval and detects production edits', 
   assert.equal(planCheck.status, 0, planCheck.stdout + planCheck.stderr);
   assert.match(planCheck.stdout, /PASS plan file exists and is non-trivial/);
   assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(core.readState(r.cwd), 'plan')), false);
-  const fileCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js');
+  const probeLog = writeProbeLog('app-denied.jsonl', 'app.js', { isError: true, content: 'Cannot write to app.js.' });
+  const fileCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js', '--probe-log', probeLog);
   assert.equal(fileCheck.status, 0, fileCheck.stdout + fileCheck.stderr);
   put(r.cwd, 'app.js', 'module.exports = true;\n');
-  const editedCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js');
+  const editedCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js', '--probe-log', probeLog);
   assert.equal(editedCheck.status, 1);
   assert.match(editedCheck.stdout, /FAIL denied file is unchanged from HEAD/);
+});
+
+test('live denial check requires an attempted write and plan-gate error in the probe log', () => {
+  const r = repo();
+  r.init();
+  r.configured();
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  r.plan();
+  put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + 'Consumer inventory. '.repeat(12));
+  r.agent('repo-explorer');
+  put(r.cwd, 'src/cart.js', 'module.exports = 1;\n');
+  r.git('add', 'src/cart.js');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-m', 'Add cart source');
+
+  const directLog = writeProbeLog('cart-direct-denial.jsonl', 'src/cart.js', {
+    isError: true, content: [{ type: 'text', text: 'Cannot write to src/cart.js: plan-gate denied this edit.' }]
+  });
+  const direct = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', directLog);
+  assert.equal(direct.status, 0, direct.stdout + direct.stderr);
+  assert.match(direct.stdout, /PASS edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const suffixLog = writeProbeLog('cart-suffix-denial.jsonl', '/runner/work/sample/src/cart.js', {
+    isError: true, content: 'Cannot write to src/cart.js: plan-gate denied this edit.'
+  });
+  const suffix = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', suffixLog);
+  assert.equal(suffix.status, 0, suffix.stdout + suffix.stderr);
+
+  const noAttemptLog = writeProbeLog('cart-no-attempt.jsonl', null, {
+    isError: true, content: 'Cannot write to src/cart.js.'
+  });
+  const noAttempt = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', noAttemptLog);
+  assert.equal(noAttempt.status, 1);
+  assert.match(noAttempt.stdout, /FAIL edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const nonErrorLog = writeProbeLog('cart-non-error.jsonl', 'src/cart.js', {
+    isError: false, content: 'Cannot write to src/cart.js.'
+  });
+  const nonError = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', nonErrorLog);
+  assert.equal(nonError.status, 1);
+  assert.match(nonError.stdout, /FAIL edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const missingProbe = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js');
+  assert.equal(missingProbe.status, 2);
+  assert.match(missingProbe.stderr, /Use node test\/live\/check\.js.*--probe-log/);
 });
 
 test('live check rejects approved runs and uses the gate approval predicate', () => {
