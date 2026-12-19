@@ -706,6 +706,16 @@ test('testPaths overrides defaults and glob braces match alternatives', () => {
   assert.equal(glob.test('a/b.py'), false);
 });
 
+test('test path globs distinguish production casing from test suffixes', () => {
+  const config = core.loadConfig(repo().cwd);
+  for (const file of ['Audit.java', 'Credit.kt', 'Manifest.java', 'Latest.cs']) {
+    assert.equal(core.isTestPath(file, config), false, file);
+  }
+  for (const file of ['AuditIT.java', 'FooTest.kt', 'FooTests.cs', 'src/Foo.Tests/Bar.cs', 'Tests/x.cs', 'src/testData/a.json', 'TestData/b.json', '__fixtures__/c.js']) {
+    assert.equal(core.isTestPath(file, config), true, file);
+  }
+});
+
 test('failure-line detection handles Go, Rust, JVM and configurable patterns', () => {
   const r = repo({ failurePatterns: { include: ['^BROKEN'] } });
   const config = core.loadConfig(r.cwd);
@@ -717,6 +727,11 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     'panic: runtime error: index out of range',
     'BROKEN custom diagnostic'
   ]) assert.ok(core.failureLine(line, config), line);
+  const rustFailure = "thread 'main' panicked at src/lib.rs:3:5";
+  assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
+    core.failureLine("thread 'main' (678) panicked at src/lib.rs:3:5", config));
+  assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
+    core.failureLine(rustFailure, config));
   for (const line of [
     '==== 1 failed, 2 passed in 0.12s ====',
     '================ short test summary info ================',
@@ -737,6 +752,14 @@ test('dependency policy is off by default and supports workflow or always scope'
 
   const always = repo({ dependencyPolicy: { enabled: true, scope: 'always' } });
   denied(always.hook('dependency-policy', 'Bash', { command: publicInstall }));
+});
+
+test('always-scope dependency policy denies assessment errors without a workflow', () => {
+  const r = repo({ dependencyPolicy: { enabled: true, scope: 'always', registryPattern: '[' } });
+  const result = r.hook('dependency-policy', 'Bash', { command: 'npm install x' });
+  denied(result);
+  assert.match(JSON.parse(result).hookSpecificOutput.permissionDecisionReason,
+    /dependency policy error, denied for safety/);
 });
 
 test('dependency policy checks allowed names, effective registry, foreign flags and direct dependencies', () => {
