@@ -111,6 +111,36 @@
     "include": [],
     "ignore": []
   },
+  "skipMarkers": [
+    "\\b(?:it|test|describe|context|suite)\\.(?:skip|only|todo)\\b",
+    "\\b[xf](?:it|describe|test)\\s*\\(",
+    "@(?:pytest\\.mark\\.)?(?:skip|skipif|xfail)\\b",
+    "@unittest\\.(?:skip|skipIf|skipUnless|expectedFailure)\\b",
+    "\\bpytest\\.skip\\(",
+    "\\bself\\.skipTest\\(",
+    "\\bt\\.Skip(?:Now|f)?\\(",
+    "#\\[ignore\\b",
+    "@(?:Disabled|Ignore)\\b",
+    "\\[(?:Fact|Theory)\\s*\\([^)]*\\bSkip\\s*=",
+    "\\[(?:Ignore|Explicit)\\b"
+  ],
+  "testHarnessPaths": [
+    "**/package.json",
+    "**/pytest.ini",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+    "**/.mocharc*",
+    "**/karma.conf.*",
+    "**/*.runsettings",
+    "**/phpunit.xml*",
+    "**/.nycrc*",
+    "**/Makefile",
+    "**/makefile",
+    "**/GNUmakefile",
+    "**/justfile",
+    "**/Taskfile.y*ml"
+  ],
   "dependencyPolicy": {
     "enabled": false,
     "scope": "workflow",

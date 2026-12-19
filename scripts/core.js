@@ -111,11 +111,8 @@ function failureLine(line, config = defaults) {
     .replace(/\s+/g, ' ').trim().slice(0, 240);
 }
 const failureSignature = (output, config = defaults) => output.split(/\r?\n/).map(line => failureLine(line, config)).filter(Boolean).sort().slice(0, 1000);
-function judgeCommandRun(name, run, baseline) {
-  if (!run) return name + ': no qualifying run';
-  if (run.exitCode === 0) return '';
-  if (!baseline) return name + ': failed with no baseline';
-  if (baseline.exitCode === 0) return name + ': failed but the baseline passed';
+function newFailureLines(run, baseline) {
+  if (!baseline) return run.signature.length;
   const counts = new Map();
   for (const line of baseline.signature) counts.set(line, (counts.get(line) || 0) + 1);
   let added = 0;
@@ -124,6 +121,26 @@ function judgeCommandRun(name, run, baseline) {
     if (remaining) counts.set(line, remaining - 1);
     else added++;
   }
+  return added;
+}
+function redProblem(run, baseline) {
+  if (!run) return 'test: no qualifying run';
+  if (run.exitCode === 0) return 'test: passed; a red run must fail.';
+  if ([126, 127].includes(run.exitCode) ||
+      /: (?:command )?not found\b|is not recognized as an internal or external command|The system cannot find the path specified/i.test(run.tail || '')) {
+    return 'test: the command could not start (exit ' + run.exitCode + '); fix the test command or runner setup before recording the red run.';
+  }
+  if (newFailureLines(run, baseline) === 0) {
+    return 'test: no new failure lines compared with the baseline; make the new test fail for the intended reason, or add a pattern to failurePatterns.include in kodforge.config.json if the runner output is not recognized.';
+  }
+  return '';
+}
+function judgeCommandRun(name, run, baseline) {
+  if (!run) return name + ': no qualifying run';
+  if (run.exitCode === 0) return '';
+  if (!baseline) return name + ': failed with no baseline';
+  if (baseline.exitCode === 0) return name + ': failed but the baseline passed';
+  const added = newFailureLines(run, baseline);
   if (added) return name + ': ' + added + ' new failure line(s)';
   if (run.signature.length !== baseline.signature.length) return name + ': failure counts differ from the baseline';
   if (!run.signature.length) return name + ': no recognizable failure lines to compare';
@@ -194,8 +211,105 @@ function globPattern(glob) {
 const globToRe = (glob, flags = 'i') => new RegExp('^' + globPattern(glob) + '$', flags);
 const matchesAny = (rel, globs = [], flags = 'i') => globs.some(glob => globToRe(glob, flags).test(rel));
 const isTestPath = (rel, config = defaults) => matchesAny(rel, config.testPaths, '');
+function addedSkipMarkers(root, base, config = defaults) {
+  const markers = (config.skipMarkers || []).map(pattern => new RegExp(pattern));
+  const matches = text => markers.some(marker => {
+    marker.lastIndex = 0;
+    return marker.test(text);
+  });
+  const hits = [];
+  for (const item of scopeFiles(root, base).filter(file => isTestPath(file.path, config))) {
+    if (item.status === 'D') continue;
+    if (item.status === '?') {
+      const file = path.join(root, item.path);
+      if (!fs.lstatSync(file).isFile()) continue;
+      const data = fs.readFileSync(file);
+      if (data.includes(0)) continue;
+      for (const [index, text] of data.toString('utf8').split(/\r?\n/).entries()) {
+        if (matches(text)) hits.push({ path: item.path, line: index + 1, text });
+      }
+      continue;
+    }
+    const diff = git(root, ['diff', '--unified=0', '--no-color', '--no-ext-diff', base, '--', ':(literal)' + item.path]);
+    if (diff === null) throw new Error('Could not inspect test changes in ' + item.path);
+    let lineNumber = 0;
+    for (const line of diff.split(/\r?\n/)) {
+      if (line.startsWith('@@')) {
+        const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+        if (hunk) lineNumber = Number(hunk[1]);
+      } else if (line.startsWith('+') && !line.startsWith('+++')) {
+        const text = line.slice(1);
+        if (matches(text)) hits.push({ path: item.path, line: lineNumber, text });
+        lineNumber++;
+      } else if (line.startsWith(' ')) lineNumber++;
+    }
+  }
+  return hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+}
+function testHarness(root, state, config = defaults) {
+  const tokens = Object.values(state.commands || {}).flatMap(command => String(command).split(/\s+/)
+    .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean));
+  const files = new Set();
+  const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
+  if (listed === null) throw new Error('Could not list test harness files.');
+  for (const rel of listed.split('\0').filter(Boolean)) {
+    if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
+  }
+  for (const token of tokens) {
+    if (token.split(/[\\/]+/).includes('..')) continue;
+    const absolute = path.resolve(root, token);
+    const rel = path.relative(root, absolute);
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
+    const relative = rel.split(path.sep).join('/');
+    if (!isWorkflow(relative)) files.add(relative);
+  }
+  const commandKeys = new Set(tokens);
+  const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);
+  const hashContent = (rel, data) => {
+    const name = rel.split('/').at(-1);
+    if (name === 'package.json') {
+      let pkg;
+      try { pkg = JSON.parse(data.toString('utf8')); } catch { return data; }
+      const selected = {};
+      if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
+        if (Object.hasOwn(pkg, 'scripts')) {
+          const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
+          selected.scripts = Object.fromEntries(Object.entries(scripts)
+            .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || commandKeys.has(key))
+            .sort(([a], [b]) => a.localeCompare(b)));
+        }
+        for (const key of scriptsKeys) if (Object.hasOwn(pkg, key)) selected[key] = pkg[key];
+      }
+      return JSON.stringify(selected);
+    }
+    if (['pyproject.toml', 'setup.cfg', 'tox.ini'].includes(name)) {
+      let include = false;
+      return data.toString('utf8').split(/\r?\n/).filter(line => {
+        const header = /^\s*\[([^\]]+)\]/.exec(line);
+        if (/^\s*\[/.test(line)) include = !!header && /pytest|coverage|tox|testenv/i.test(header[1]);
+        return include;
+      }).join('\n');
+    }
+    return data;
+  };
+  const hashes = Object.create(null);
+  for (const rel of [...files].sort()) {
+    const file = path.join(root, rel);
+    let data;
+    try {
+      if (!fs.statSync(file).isFile()) continue;
+      data = fs.readFileSync(file);
+    } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      throw error;
+    }
+    hashes[rel] = createHash('sha1').update(hashContent(rel, data)).digest('hex');
+  }
+  return hashes;
+}
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
   isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
-  diffLines, appendActivity, readActivity, askedSince, failureLine, failureSignature, judgeCommandRun, lockfileViolations,
-  packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny, isTestPath });
+  diffLines, appendActivity, readActivity, askedSince, failureLine, failureSignature, newFailureLines, redProblem,
+  judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
+  isTestPath, addedSkipMarkers, testHarness });
