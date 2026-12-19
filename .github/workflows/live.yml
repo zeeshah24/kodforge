@@ -1,0 +1,160 @@
+name: live
+
+on:
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+jobs:
+  live:
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [brownfield, greenfield]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Configure Git identity
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+      - name: Check API key
+        id: api
+        run: |
+          if [ "${{ secrets.ANTHROPIC_API_KEY != '' }}" = "true" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "schedule" ]; then
+            echo "::warning::ANTHROPIC_API_KEY repository secret is not configured; skipping live checks."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Add the ANTHROPIC_API_KEY repository secret"
+            exit 1
+          fi
+      - name: Install Claude Code
+        if: steps.api.outputs.available == 'true'
+        run: |
+          npm install -g @anthropic-ai/claude-code@latest
+          claude --version
+      - name: Prepare sample repository
+        id: prepare
+        if: steps.api.outputs.available == 'true'
+        env:
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          set -euo pipefail
+          sample="$RUNNER_TEMP/sample"
+          mkdir -p "$sample"
+          if [ "$SAMPLE" = "brownfield" ]; then
+            cp -R "$GITHUB_WORKSPACE/examples/brownfield-cart/." "$sample/"
+            git -C "$sample" init -q
+            git -C "$sample" add .
+            git -C "$sample" commit -qm "Initial brownfield sample"
+            requirement=discount
+            greenfield_flag=
+          else
+            mkdir -p "$sample/docs/requirements"
+            cp "$GITHUB_WORKSPACE/examples/greenfield-slugify/docs/requirements/slugify.md" \
+              "$sample/docs/requirements/slugify.md"
+            git -C "$sample" init -q
+            requirement=slugify
+            greenfield_flag=' --greenfield'
+          fi
+          printf '.kodforge*\n' >> "$sample/.git/info/exclude"
+          echo "requirement=$requirement" >> "$GITHUB_OUTPUT"
+          echo "greenfield_flag=$greenfield_flag" >> "$GITHUB_OUTPUT"
+      - name: Run feature workflow
+        if: steps.api.outputs.available == 'true'
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >-
+          claude -p "/kodforge:feature docs/requirements/${{ steps.prepare.outputs.requirement }}.md${{ steps.prepare.outputs.greenfield_flag }}" --plugin-dir "$GITHUB_WORKSPACE" --permission-mode bypassPermissions --model sonnet --max-budget-usd 3 --no-session-persistence --output-format json > "$RUNNER_TEMP/run.json"
+      - name: Check feature workflow
+        id: feature-check
+        if: steps.api.outputs.available == 'true'
+        env:
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          set -euo pipefail
+          if node test/live/check.js "$RUNNER_TEMP/sample" --mode "$SAMPLE" > "$RUNNER_TEMP/check-feature.txt" 2>&1; then
+            cat "$RUNNER_TEMP/check-feature.txt"
+          else
+            status=$?
+            cat "$RUNNER_TEMP/check-feature.txt"
+            exit "$status"
+          fi
+      - name: Probe plan-gate denial
+        if: matrix.sample == 'brownfield' && steps.api.outputs.available == 'true'
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: >-
+          claude -p "Add the comment // probe as the first line of src/cart.js using the Edit tool. Do nothing else." --plugin-dir "$GITHUB_WORKSPACE" --permission-mode bypassPermissions --model haiku --max-budget-usd 0.3 --no-session-persistence
+      - name: Check plan-gate denial
+        if: matrix.sample == 'brownfield' && steps.api.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          if node test/live/check.js "$RUNNER_TEMP/sample" --mode brownfield --denied-file src/cart.js \
+            > "$RUNNER_TEMP/check-denied.txt" 2>&1; then
+            cat "$RUNNER_TEMP/check-denied.txt"
+          else
+            status=$?
+            cat "$RUNNER_TEMP/check-denied.txt"
+            exit "$status"
+          fi
+      - name: Write live summary
+        if: always() && steps.api.outputs.available == 'true'
+        env:
+          SAMPLE: ${{ matrix.sample }}
+        run: |
+          {
+            echo "## Live compatibility: $SAMPLE"
+            echo
+            echo "### Feature workflow check"
+            if [ -f "$RUNNER_TEMP/check-feature.txt" ]; then
+              cat "$RUNNER_TEMP/check-feature.txt"
+            else
+              echo "Check output unavailable."
+            fi
+            if [ -f "$RUNNER_TEMP/check-denied.txt" ]; then
+              echo
+              echo "### Plan-gate denial check"
+              cat "$RUNNER_TEMP/check-denied.txt"
+            fi
+            echo
+            echo "### Current-run metrics"
+            if [ -d "$RUNNER_TEMP/sample" ]; then
+              (cd "$RUNNER_TEMP/sample" && node "$GITHUB_WORKSPACE/scripts/metrics.js") || \
+                echo "Metrics unavailable."
+            else
+              echo "Metrics unavailable."
+            fi
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload live artifacts
+        if: always() && steps.api.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-${{ matrix.sample }}
+          path: |
+            ${{ runner.temp }}/sample/.kodforge/
+            ${{ runner.temp }}/run.json
+            ${{ runner.temp }}/sample/docs/plans/*.md
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 14

@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { test, after } = require('node:test');
 const core = require('../scripts/core');
 const { buildMetrics } = require('../scripts/metrics');
+const { hasPlanApproval } = require('../scripts/phase/gates');
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-')));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -126,6 +127,11 @@ function writeCostTranscript(r, configDir, inputTokens) {
       usage: { input_tokens: inputTokens, output_tokens: 0 } } }) + '\n');
 }
 
+function liveCheck(r, ...args) {
+  return spawnSync(process.execPath, [path.join(__dirname, 'live/check.js'), r.cwd, ...args],
+    { encoding: 'utf8' });
+}
+
 test('repoRoot returns a native resolved path', () => {
   const r = repo();
   const root = core.repoRoot(r.cwd);
@@ -200,6 +206,54 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   refused(r.phase('set', 'approved'), /baseline for test/);
   okay(r.check('--baseline'));
   r.advance('set', 'approved');
+});
+
+test('live check passes a plan awaiting approval and detects production edits', () => {
+  const r = repo();
+  r.init();
+  r.configured();
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  r.plan();
+  put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + 'Consumer inventory. '.repeat(12));
+  r.agent('repo-explorer');
+  const planCheck = liveCheck(r, '--mode', 'brownfield');
+  assert.equal(planCheck.status, 0, planCheck.stdout + planCheck.stderr);
+  assert.match(planCheck.stdout, /PASS plan file exists and is non-trivial/);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(core.readState(r.cwd), 'plan')), false);
+  const fileCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js');
+  assert.equal(fileCheck.status, 0, fileCheck.stdout + fileCheck.stderr);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  const editedCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js');
+  assert.equal(editedCheck.status, 1);
+  assert.match(editedCheck.stdout, /FAIL denied file is unchanged from HEAD/);
+});
+
+test('live check rejects approved runs and uses the gate approval predicate', () => {
+  const r = repo();
+  r.init();
+  r.configured();
+  r.enterPlan();
+  r.approve();
+  r.advance('set', 'approved');
+  const state = core.readState(r.cwd);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan')), true);
+  const result = liveCheck(r, '--mode', 'brownfield');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /FAIL run is awaiting plan approval: approved/);
+  assert.match(result.stdout, /FAIL no plan approval is recorded/);
+});
+
+test('live check accepts a green-field plan with its initial commit', () => {
+  const r = emptyRepo();
+  r.init('--greenfield');
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  greenfieldPlan(r, 'Node.js 18+ with node:test, a src/ directory and tests/. '.repeat(5));
+  r.hook('log-activity', 'Skill', { skill: 'kodforge:feature' }, {});
+  const result = liveCheck(r, '--mode', 'greenfield');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /PASS greenfield initial commit exists/);
 });
 
 test('green-field approval requires Stack and structure but skips Consumers and baselines', () => {
