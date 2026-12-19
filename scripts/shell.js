@@ -1,6 +1,7 @@
 'use strict';
 
-const { readStdin, findRoot, readState } = require('./lib');
+const path = require('node:path');
+const { findRoot, readState } = require('./lib');
 
 function commands(source, powershell = false) {
   const groups = [];
@@ -145,11 +146,38 @@ function deny(reason) {
   console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
     permissionDecisionReason: 'kodforge: ' + reason } }));
 }
-function hook(callback) {
-  readStdin(input => {
-    const cwd = input.cwd || process.cwd();
-    const root = findRoot(cwd);
-    callback(input, cwd, root, root && readState(root));
+function hook(callback, { onError } = {}) {
+  if (!['deny', 'deny-always', 'report', 'open'].includes(onError)) {
+    throw new Error('hook() requires an onError mode: deny, deny-always, report, or open.');
+  }
+  let data = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', chunk => { data += chunk; });
+  process.stdin.on('end', () => {
+    let input, cwd = process.cwd(), root = null;
+    try {
+      input = JSON.parse(data);
+      cwd = input.cwd || process.cwd();
+      root = findRoot(cwd);
+      callback(input, cwd, root, root && readState(root));
+    } catch (error) {
+      const message = error?.message || String(error);
+      let activeRoot = root;
+      if (!activeRoot && onError === 'deny') {
+        try { activeRoot = findRoot(input?.cwd || process.cwd()); } catch {}
+      }
+      if (onError === 'deny-always' || onError === 'deny' && activeRoot) {
+        deny('guard error, denied for safety: ' + message +
+          '. Fix the cause, or ask the developer to repair or remove .kodforge/state.json outside Claude.');
+      } else if (onError === 'report') {
+        console.error('kodforge: ' + path.basename(process.argv[1] || 'hook') +
+          ' failed; workflow evidence was not recorded: ' + message);
+        process.exitCode = 2;
+      } else {
+        console.error('kodforge: ' + message);
+        process.exitCode = 1;
+      }
+    }
   });
 }
 

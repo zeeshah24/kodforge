@@ -39,12 +39,6 @@ const isTestPath = rel => /(?:^|\/)(?:tests?|__tests__|__mocks__|e2e(?:-live)?|f
 const reportName = state => 'report-' + (state.story || slug(state.feature)).toLowerCase() + '-v' + (1 + (state.reopens?.length || 0)) + '.md';
 const archiveTag = state => state.story || slug(state.feature).slice(0, 10);
 const normalizeCommand = command => command.trim().replace(/\s+/g, ' ');
-function readStdin(cb) {
-  let data = '';
-  process.stdin.setEncoding('utf8');
-  process.stdin.on('data', chunk => { data += chunk; });
-  process.stdin.on('end', () => main(() => cb(JSON.parse(data))));
-}
 function main(callback) {
   Promise.resolve().then(callback).catch(error => {
     console.error('kodforge: ' + error.message);
@@ -58,4 +52,4 @@ const requireRoot = () => {
 };
 
 module.exports = { PHASES, workflow, slug, relative, findRoot, readState, writeState, writeJson, readJsonl,
-  appendJsonl, isTestPath, reportName, archiveTag, normalizeCommand, readStdin, main, requireRoot };
+  appendJsonl, isTestPath, reportName, archiveTag, normalizeCommand, main, requireRoot };
