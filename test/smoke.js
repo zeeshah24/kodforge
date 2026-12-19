@@ -112,6 +112,14 @@ function bugfixToImplement(r) {
   refused(r.check('test'), /AssertionError/);
   r.advance('set', 'implement');
 }
+function packageHarnessToImplement() {
+  const r = repo();
+  put(r.cwd, 'package.json', JSON.stringify({ scripts: { test: 'node check-fixture.js' }, dependencies: {} }) + '\n');
+  r.git('add', 'package.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'package harness');
+  r.toImplement();
+  return r;
+}
 function bugfixToReview(r) {
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   okay(r.check('test'));
@@ -150,6 +158,17 @@ test('repoRoot returns a native resolved path', () => {
   const r = repo();
   const root = core.repoRoot(r.cwd);
   assert.equal(root, path.resolve(root));
+});
+
+test('red requires a command failure with new failure lines', () => {
+  const baseline = { signature: ['Error: existing failure'] };
+  assert.match(core.redProblem({ exitCode: 127, signature: [], tail: '' }, baseline), /command could not start \(exit 127\)/);
+  assert.match(core.redProblem({ exitCode: 1, signature: [], tail: 'foo is not recognized as an internal or external command' }, baseline),
+    /command could not start \(exit 1\)/);
+  assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
+  assert.equal(core.newFailureLines({ signature: ['one', 'two'] }), 2);
 });
 
 test('linear navigation, backward moves, story keys and unfinished archive', () => {
@@ -418,10 +437,58 @@ test('red gate refuses no runs and passing runs, then allows real failure', () =
   refused(r.phase('set', 'scaffold'), /only for green-field runs/);
   refused(r.phase('set', 'implement'), /failing test run/);
   okay(r.check('test'));
-  refused(r.phase('set', 'implement'), /failing test run/);
+  refused(r.phase('set', 'implement'), /test: passed; a red run must fail/);
   put(r.cwd, 'tests/red.spec.js', '// red');
   refused(r.check('test'), /AssertionError/);
   r.advance('set', 'implement');
+});
+
+test('red gate refuses baseline-only failures and accepts an additional failure line', () => {
+  const r = repo();
+  r.toTests(true);
+  refused(r.check('test'), /baseline failure/);
+  refused(r.phase('set', 'implement'), /no new failure lines/);
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+});
+
+test('new skip markers are refused but pre-existing test markers are not', () => {
+  const r = repo();
+  r.toTests();
+  put(r.cwd, 'tests/red.spec.js', "it.skip('R1 x', () => {});\n// red\n");
+  refused(r.check('test'), /AssertionError/);
+  refused(r.phase('set', 'implement'), /New skip\/only marker in tests\/red\.spec\.js:\d+/);
+
+  const existing = repo();
+  put(existing.cwd, 'tests/preexisting.spec.js', "it.skip('old', () => {});\n");
+  existing.git('add', 'tests/preexisting.spec.js');
+  existing.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'pre-existing marker');
+  existing.toTests();
+  put(existing.cwd, 'tests/preexisting.spec.js', "it.skip('old', () => {});\n// unrelated changed line\n");
+  put(existing.cwd, 'tests/red.spec.js', '// red');
+  refused(existing.check('test'), /AssertionError/);
+  assert.equal(existing.advance('set', 'implement').phase, 'implement');
+});
+
+test('test harness freezes scripts and command files but permits dependency changes', () => {
+  const dependencies = packageHarnessToImplement();
+  const manifest = JSON.parse(fs.readFileSync(path.join(dependencies.cwd, 'package.json'), 'utf8'));
+  manifest.dependencies.extra = '1.0.0';
+  put(dependencies.cwd, 'package.json', JSON.stringify(manifest) + '\n');
+  put(dependencies.cwd, 'app.js', 'module.exports = true;\n');
+  okay(dependencies.check('test'));
+  assert.equal(dependencies.advance('set', 'run').phase, 'run');
+
+  const scripts = packageHarnessToImplement();
+  const changedScripts = JSON.parse(fs.readFileSync(path.join(scripts.cwd, 'package.json'), 'utf8'));
+  changedScripts.scripts.test = 'node -e "process.exit(0)"';
+  put(scripts.cwd, 'package.json', JSON.stringify(changedScripts) + '\n');
+  refused(scripts.phase('set', 'run'), /Test setup changed after tests were frozen: package\.json/);
+
+  const commandFile = packageHarnessToImplement();
+  put(commandFile.cwd, 'check-fixture.js', fs.readFileSync(path.join(commandFile.cwd, 'check-fixture.js'), 'utf8') + '\n// changed');
+  refused(commandFile.phase('set', 'run'), /Test setup changed after tests were frozen: check-fixture\.js/);
 });
 
 test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {

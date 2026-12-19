@@ -98,6 +98,9 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (flag === '--force') state.overrides.push({ phase: target, reason, problem: [...new Set(problems)].join('\n'), askedDeveloper: true, ts: now() });
   for (const [phase, why] of auto) move(ctx, phase, why);
   move(ctx, target, method === 'skip' ? flag : '');
+  if (target === 'implement' && from === phaseIndex('tests')) {
+    state.testHarness = { ts: now(), files: c.testHarness(root, state, ctx.config) };
+  }
   save(ctx);
   if (target === 'reported') {
     const result = spawnSync(process.execPath, [path.join(__dirname, '..', 'usage.js'), '--write'], { cwd: root, encoding: 'utf8' });
