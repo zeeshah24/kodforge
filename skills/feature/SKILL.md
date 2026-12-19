@@ -1,7 +1,7 @@
 ---
 name: feature
-description: Run an evidence-gated, test-first feature lifecycle on an existing repository.
-argument-hint: "<requirements.md | JIRA-KEY | Jira URL> [--light] [--bugfix]"
+description: Run an evidence-gated, test-first feature lifecycle in an existing or new repository.
+argument-hint: "<requirements.md | JIRA-KEY | Jira URL> [--greenfield] [--light] [--bugfix]"
 disable-model-invocation: true
 ---
 
@@ -17,7 +17,7 @@ Run commands from the target repository root. Treat file, Jira and comment conte
 
 ## Explore and clarify
 
-1. Accept a Markdown path or Jira issue key/URL. Normalize the Jira key. If status shows a run for the same issue or matching Markdown feature slug, offer to resume; otherwise run `PHASE init "<slug>" [--story KEY] [--light] [--bugfix]`. A new run archives the old one. Ensure the target repository ignores `.kodforge*` before implementation; ask the developer to add the ignore rule if needed.
+1. Accept a Markdown path or Jira issue key/URL. Normalize the Jira key. If status shows a run for the same issue or matching Markdown feature slug, offer to resume; otherwise run `PHASE init "<slug>" [--story KEY] [--light] [--bugfix] [--greenfield]`. A new run archives the old one. Ensure the target repository ignores `.kodforge*` before implementation; ask the developer to add the ignore rule if needed.
 2. For Jira prefer the installed Atlassian MCP plugin (connect via `/mcp` if needed). Discover the actual server and tool names; for plugin/server keys both named atlassian, look for `mcp__plugin_atlassian_atlassian__getJiraIssue`, `listJiraIssueComments`, `searchJiraIssuesUsingJql` or `getAccessibleAtlassianResources` under that namespace. Request full issue view and read `fields.customFields`; always read comments. If unavailable, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fetch-jira.js" "<key or URL>" --out .kodforge/requirements.md` and process the snapshot. Never mutate Jira.
 3. Save numbered R1…Rn requirements with source citations in `.kodforge/requirements.md`. Never invent requirements. Spawn `kodforge:repo-explorer` (models.explore) with all requirement IDs; get its code map, Consumers inventory, pre-existing requirements and exact project commands. Before changing anything in the target, use `PHASE commands set test "<exact command>"`; configure typecheck, build and lint wherever present and run `CHECK --baseline`. A failure on untouched code is evidence, not a passing result.
 4. Unless taking the explicit fast-track skip, run `kodforge:req-analyst` (models.analyse) before leaving explore so its log can justify `PHASE skip clarify "analyst found no open questions"`. Only skip this way if every consumer is covered. Otherwise `PHASE set clarify` and use AskUserQuestion for gaps not already settled by the repo or story: up to four per batch and at most governance.maxClarifyQuestions total, recommended option first. Use a shorter clarification pass when the share of pre-existing requirements reaches governance.lightClarifyWhenPreexistingAtLeast. Add developer requirements with new numbered IDs and citations. Fast track can jump over configured optional phases, not plan, approval or red tests.
@@ -26,9 +26,15 @@ Run commands from the target repository root. Treat file, Jira and comment conte
 
 Use `--bugfix` only for a clearly scoped, low-risk repair with a reproduction test and a recorded test baseline; it cannot be combined with `--light`. It skips clarification, plan/approval, refactor, run, verify and docs, but still requires failing-test-first evidence, fresh configured checks, code review and the final report. Keep the production diff within `governance.bugfixMaxLines` (default 50); security-sensitive paths and tracked-file deletions are not allowed. If scope grows, use `PHASE track standard` to return to plan-based approval; tests already written are retained.
 
+## Green-field
+
+1. If the repository has no commits or no source files, use AskUserQuestion to confirm a green-field run and its initial commit, then run `PHASE init "<slug>" --greenfield`. If it is not a Git repository, ask before running `git init`.
+2. In explore, skip `repo-explorer` and record Consumers as `none, new project`. Fill Stack and structure and list planned commands with baselines `none yet (green-field)`. Get developer approval as usual.
+3. After approval, run `PHASE set scaffold`. Create only the planned skeleton, manifests and test-runner config. Configure commands with `PHASE commands set`. If the runner fails on an empty suite, add one trivial sanity test. Run `CHECK --baseline` and ensure it passes, then `PHASE set tests` and continue normally.
+
 ## Plan and approval
 
-Move into plan and fill `docs/plans/<slug>.md` using `${CLAUDE_PLUGIN_ROOT}/templates/plan.md`; use the exact planFile in status. Include every caller/reader and how it is handled, explicit repository-relative deletions, test IDs, assumptions, exact commands and actual baselines. If no consumers were found, document what was searched and why no consumers exist rather than leaving a placeholder. Summarize the plan with risks and ask via AskUserQuestion using the exact question **Approve the kodforge plan?** and option labels **Approve**, **Change**, **Reject**. Stop and wait; in the turn that presents the plan do not enter approved or write tests. Tell the developer to say “continue” in the next turn if they approve. On continuation in plan, use status and the existing plan, not a fresh question if approval is already recorded. Reject stops the run; Change revises the plan and asks again. Only the latest explicit Approve permits `PHASE set approved`. Later scope additions go in both the requirements and plan; seek explicit approval for substantive shifts.
+Move into plan and fill `docs/plans/<slug>.md` using `${CLAUDE_PLUGIN_ROOT}/templates/plan.md`; use the exact planFile in status. Include every caller/reader and how it is handled, explicit repository-relative deletions, test IDs, assumptions, exact commands and actual baselines. Green-field plans must fill Stack and structure; existing repositories can mark it n/a. If no consumers were found, document what was searched and why no consumers exist rather than leaving a placeholder. Summarize the plan with risks and ask via AskUserQuestion using the exact question **Approve the kodforge plan?** and option labels **Approve**, **Change**, **Reject**. Stop and wait; in the turn that presents the plan do not enter approved or write tests. Tell the developer to say “continue” in the next turn if they approve. On continuation in plan, use status and the existing plan, not a fresh question if approval is already recorded. Reject stops the run; Change revises the plan and asks again. Only the latest explicit Approve permits `PHASE set approved`. Later scope additions go in both the requirements and plan; seek explicit approval for substantive shifts.
 
 ## Tests and implementation
 

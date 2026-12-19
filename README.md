@@ -1,10 +1,10 @@
 # Kodforge
 
-Kodforge is a Claude Code plugin for taking a Markdown requirement or Jira issue through a test-first change in existing JS/TS, .NET, Python, Go, Rust and Java/Kotlin repositories; other stacks work by setting `testPaths` and `failurePatterns`. Claude does the work; scripts check the recorded evidence.
+Kodforge is a Claude Code plugin for taking a Markdown requirement or Jira issue through a test-first change in existing JS/TS, .NET, Python, Go, Rust and Java/Kotlin repositories and new projects; other stacks work by setting `testPaths` and `failurePatterns`. Claude does the work; scripts check the recorded evidence.
 
 ## Install and use
 
-Requires Git, an existing repository with a base commit, Node.js 18+ on PATH, and a current Claude Code release supporting exec-form hooks and the bundled review skills.
+Requires Git, a Git repository (Kodforge creates the initial base commit for new projects), Node.js 18+ on PATH, and a current Claude Code release supporting exec-form hooks and the bundled review skills.
 
 In Claude Code, add the marketplace directly from GitHub (no clone needed):
 
@@ -24,6 +24,7 @@ Then install and use Kodforge:
 /plugin install kodforge@kodforge-dev
 /reload-plugins
 /kodforge:feature docs/requirements/my-feature.md
+/kodforge:feature docs/requirements/x.md --greenfield
 /kodforge:feature TEAM-123 --light
 /kodforge:reopen "Handle a missed case" --to tests
 /kodforge:usage
@@ -41,23 +42,26 @@ Jira: prefer the installed Atlassian MCP plugin and authenticate via `/mcp`; the
 | 2 | `clarify` | Resolve open requirements questions with the developer. | Yes |
 | 3 | `plan` | Write the implementation and test plan, then stop for developer approval. | No |
 | 4 | `approved` | Check recorded approval, the Consumers section, and command baselines. | No |
-| 5 | `tests` | Add tests tied to requirement IDs and record a failing run. | No |
-| 6 | `implement` | Make the smallest production change with tests frozen. | No |
-| 7 | `refactor` | Simplify the changed code and recheck tests. | Yes |
-| 8 | `run` | Launch the app and exercise the changed behavior. | Yes |
-| 9 | `review` | Review the diff for correctness and run security review when required. | No |
-| 10 | `verify` | Trace each requirement and consumer to code and test evidence. | No |
-| 11 | `docs` | Update documentation for public behavior changes. | Yes |
-| 12 | `final` | Rerun configured checks, write the report, and commit only with permission. | No |
-| 13 | `reported` | Close the workflow after the versioned report is saved. | No |
+| 5 | `scaffold` | Create the green-field skeleton, manifests and test runner; auto-skipped otherwise. | Auto-skipped outside green-field |
+| 6 | `tests` | Add tests tied to requirement IDs and record a failing run. | No |
+| 7 | `implement` | Make the smallest production change with tests frozen. | No |
+| 8 | `refactor` | Simplify the changed code and recheck tests. | Yes |
+| 9 | `run` | Launch the app and exercise the changed behavior. | Yes |
+| 10 | `review` | Review the diff for correctness and run security review when required. | No |
+| 11 | `verify` | Trace each requirement and consumer to code and test evidence. | No |
+| 12 | `docs` | Update documentation for public behavior changes. | Yes |
+| 13 | `final` | Rerun configured checks, write the report, and commit only with permission. | No |
+| 14 | `reported` | Close the workflow after the versioned report is saved. | No |
 
 You can always go back to an earlier phase. To skip manually, the phase must be next and you must record a reason. The `--light` fast track can automatically skip `clarify`, `refactor`, and `docs` by default; `run` still needs an explicit skip. A light reopen can also skip `review`.
 
 `--bugfix` is for isolated, low-risk fixes: it skips plan approval and moves from tests through implementation, review and final. It requires a configured test command and baseline, allows at most `governance.bugfixMaxLines` production lines (default 50), and cannot touch security paths or delete tracked files. Run `PHASE track standard` to return to plan-based approval if the scope grows; existing tests are kept.
 
+For a new project, initialize Git and run `/kodforge:feature docs/requirements/x.md --greenfield`. Kodforge creates an initial base commit when the repository has none, then requires a small scaffold and passing test baseline before tests and implementation.
+
 ## Configuration
 
-The bundled `kodforge.config.json` provides defaults. A file of that name in the target repo root overrides individual settings; nested objects merge and arrays replace. `models` selects role models; `models.reviewSmall` defaults to `sonnet` and is used below `governance.smallChangeLines` (default 50) when no security path is touched. `governance.bugfixMaxLines` defaults to 50. `budget.maxUsd` sets a per-run USD cap (`null` disables it); `budget.warnAt` defaults to 0.8. Claude cannot edit the repo's `kodforge.config.json` during a workflow; ask the developer to change it outside Claude. `escalateAfterFailedLoops` controls when the implementation model escalates. `governance` controls activity and command requirements, optional phases, refactor thresholds, clarification limits and security-review path globs. `testPaths` configures test-file globs; `failurePatterns.include` and `failurePatterns.ignore` add case-insensitive regular expressions to built-in failure detection. `pricing` configures per-million-token rates. `dependencyPolicy` is an optional company policy, off by default, with a registry hostname pattern, per-ecosystem allowlists and `scope` set to `workflow` or `always`. Enable and scope it explicitly for organizations that require it.
+The bundled `kodforge.config.json` provides defaults. A file of that name in the target repo root overrides individual settings; nested objects merge and arrays replace. `models` selects role models; `models.reviewSmall` defaults to `sonnet` and is used below `governance.smallChangeLines` (default 50) when no security path is touched. `governance.bugfixMaxLines` defaults to 50 and `governance.scaffoldMaxLines` to 40. `budget.maxUsd` sets a per-run USD cap (`null` disables it); `budget.warnAt` defaults to 0.8. Claude cannot edit the repo's `kodforge.config.json` during a workflow; ask the developer to change it outside Claude. `escalateAfterFailedLoops` controls when the implementation model escalates. `governance` controls activity and command requirements, optional phases, refactor thresholds, clarification limits and security-review path globs. `testPaths` configures test-file globs; `failurePatterns.include` and `failurePatterns.ignore` add case-insensitive regular expressions to built-in failure detection. `pricing` configures per-million-token rates. `dependencyPolicy` is an optional company policy, off by default, with a registry hostname pattern, per-ecosystem allowlists and `scope` set to `workflow` or `always`. Enable and scope it explicitly for organizations that require it.
 
 ## Enterprise rollout
 
@@ -107,6 +111,8 @@ For a team-only rollout, put `extraKnownMarketplaces` and `enabledPlugins` in th
 | --- | --- |
 | Every forward transition | Git snapshot catches phase-forbidden path changes; direct edit hooks guard writable paths and protect workflow state/logs. |
 | Plan → approved | Developer's recorded approval, filled Consumers section, configured test command and baseline for every configured command. |
+| Green-field plan → approved | Developer approval and a filled Stack and structure section; Consumers, test command and baselines are skipped. |
+| Green-field scaffold → tests | Configured passing test baseline recorded in scaffold, baselines for other configured commands, and at most `governance.scaffoldMaxLines` production lines. |
 | Tests → implement | Failing test command recorded in tests. Inspect the reason before advancing. |
 | Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
 | Review / verify | New npm resolved URLs allowed by policy; completed code-review and, when required, security-review skill calls. |

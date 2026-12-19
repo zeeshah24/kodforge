@@ -22,7 +22,8 @@ c.main(async () => {
   const normalized = c.normalizeCommand(command);
   const matches = Object.keys(state.commands).filter(name => c.normalizeCommand(state.commands[name]) === normalized);
   const exact = matches.includes(requestedLabel.slice(4)) && requestedLabel.startsWith('cmd:') ? requestedLabel.slice(4) : matches[0];
-  if (baseline && (!['explore', 'clarify', 'plan'].includes(state.phase) || !exact)) throw new Error('A baseline requires an exact configured command during explore, clarify or plan.');
+  const baselinePhase = ['explore', 'clarify', 'plan'].includes(state.phase) || state.greenfield && state.phase === 'scaffold';
+  if (baseline && (!baselinePhase || !exact)) throw new Error('A baseline requires an exact configured command during explore, clarify, plan or green-field scaffold.');
   const test = state.commands.test && c.normalizeCommand(state.commands.test);
   const note = !exact && test && normalized.startsWith(test + ' ') ? 'Command extends the configured test command; this run does not count as configured evidence.' : '';
   if (note) console.error('kodforge: ' + note);

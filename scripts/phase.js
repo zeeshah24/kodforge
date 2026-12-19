@@ -17,23 +17,45 @@ const log = (state, phase, extra = {}) => state.history.push({ phase, ts: now(),
 const planPath = (root, state) => path.join(root, 'docs', 'plans', c.slug(state.feature) + '.md');
 
 function init([feature, ...args]) {
-  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light] [--bugfix]');
+  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light] [--bugfix] [--greenfield]');
   let story = '';
   let light = false;
   let bugfix = false;
+  let greenfield = false;
   while (args.length) {
     const option = args.shift();
     if (option === '--light') light = true;
     else if (option === '--bugfix') bugfix = true;
+    else if (option === '--greenfield') greenfield = true;
     else if (option === '--story' && storyKey.test(args[0] || '')) story = args.shift().toUpperCase();
     else if (option === '--story') fail('Invalid Jira story key.');
     else fail('Unknown option: ' + option);
   }
   if (light && bugfix) fail('--bugfix and --light cannot be used together.');
+  if (greenfield && bugfix) fail('--greenfield and --bugfix cannot be used together.');
   const root = c.repoRoot(process.cwd());
   if (!root) fail('Run inside an existing Git repository.');
-  const base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
-  if (!base) fail('The repository needs a base commit.');
+  let base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
+  if (!base) {
+    if (!greenfield) fail('The repository has no commits. For a new project use --greenfield.');
+    const message = 'Initial commit (kodforge green-field)';
+    const ignore = path.join(root, '.gitignore');
+    let commit;
+    if (!fs.existsSync(ignore)) {
+      fs.writeFileSync(ignore, '.kodforge*\n');
+      const added = spawnSync('git', ['add', '.gitignore'], { cwd: root, encoding: 'utf8' });
+      if (added.status !== 0) fail((added.stderr || added.stdout || added.error?.message || 'Could not stage .gitignore.').trim());
+      commit = spawnSync('git', ['commit', '-m', message, '--', '.gitignore'], { cwd: root, encoding: 'utf8' });
+    } else {
+      commit = spawnSync('git', ['commit', '--allow-empty', '--only', '-m', message], { cwd: root, encoding: 'utf8' });
+    }
+    if (commit.status !== 0) {
+      const details = (commit.stderr || commit.stdout || commit.error?.message || '').trim();
+      fail((details ? details + '\n' : '') + 'Configure git user.name/user.email, then retry.');
+    }
+    base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
+    if (!base) fail('Could not read the new base commit.');
+  }
   const dir = c.workflow(root, '');
   const previous = c.findRoot(root) === root ? c.readState(root) : null;
   if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
@@ -47,7 +69,7 @@ function init([feature, ...args]) {
     fs.renameSync(dir, destination);
   }
   fs.mkdirSync(dir, { recursive: true });
-  const state = { feature, story, track: bugfix ? 'bugfix' : light ? 'fast' : 'standard', phase: 'explore', pluginVersion: c.pluginVersion,
+  const state = { feature, story, track: bugfix ? 'bugfix' : light ? 'fast' : 'standard', greenfield, phase: 'explore', pluginVersion: c.pluginVersion,
     base, branch: c.git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim(), commands: {}, baseline: {},
     history: [], overrides: [], skips: [], reopens: [] };
   log(state, 'explore');
@@ -158,6 +180,11 @@ function context(root, state) {
       if (state.track === 'bugfix') {
         if (!state.commands.test) problems.push('Configure a test command.');
         if (!state.baseline.test) problems.push('Record a baseline for test.');
+      } else if (state.greenfield) {
+        if (enforced && !approvals()) problems.push('Developer plan approval is not recorded.');
+        const stack = section(plan(), 'Stack and structure')
+          .replace(/^Green-field: language\/framework, test runner, directory layout and the files scaffold creates\. Existing repositories: n\/a\.\s*$/im, '');
+        if (stack.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Stack and structure section.');
       } else {
         if (enforced && !approvals()) problems.push('Developer plan approval is not recorded.');
         const consumers = section(plan(), 'Consumers').split('\n').filter(line =>
@@ -165,6 +192,22 @@ function context(root, state) {
         if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section.');
         if (governance.requireCommands !== false && !state.commands.test) problems.push('Configure a test command.');
         for (const name of Object.keys(state.commands)) if (!state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
+      }
+    }
+    if (target === 'tests' && state.greenfield && state.phase === 'scaffold') {
+      if (!state.commands.test) problems.push('Configure a test command.');
+      const scaffoldStarted = c.enteredAt(state, 'scaffold');
+      if (!state.baseline.test || state.baseline.test.exitCode !== 0 || state.baseline.test.ts < scaffoldStarted) {
+        problems.push('Scaffold must end with a passing test baseline (CHECK --baseline).');
+      }
+      for (const name of Object.keys(state.commands)) {
+        if (name !== 'test' && !state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
+      }
+      const lines = c.diffLines(root, state.base);
+      const firstScaffold = !state.history.some(entry => entry.phase === 'tests');
+      if (firstScaffold && lines > governance.scaffoldMaxLines) {
+        problems.push('Scaffold allows at most ' + governance.scaffoldMaxLines +
+          ' production lines (now ' + lines + '); move feature code to implement.');
       }
     }
     if (target === 'implement' && !hasFailingTestRun()) {
@@ -226,6 +269,7 @@ function status(ctx) {
     ...(budget ? { budget } : {}), blockingNextPhase };
 }
 function skipReason(ctx, phase) {
+  if (phase === 'scaffold' && !ctx.state.greenfield) return 'not green-field';
   if (ctx.state.track === 'bugfix' &&
       ['clarify', 'plan', 'approved', 'refactor', 'run', 'verify', 'docs'].includes(phase)) return 'bugfix track';
   if (ctx.lightReopen() && ['refactor', 'review'].includes(phase)) return 'light reopen';
@@ -255,6 +299,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (method === 'skip' && target === 'refactor' && governance.refactor === 'always') fail('Refactor mode always forbids skipping.');
   if (method === 'skip' && target === 'clarify' && state.track !== 'fast' && governance.enforceActivity !== false &&
     !ctx.activeSince('agent', 'req-analyst', ctx.phaseStart()).length) fail('Run req-analyst before skipping clarify.');
+  if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs.');
   if (to < from) {
     // Keep the previous snapshot so a forbidden edit cannot be laundered by backtracking past its gate.
     const before = c.loadSnapshot(root);
@@ -337,7 +382,9 @@ function commands(ctx, [method, name, command, ...extra]) {
   if (method === 'show') return output(state.commands);
   if (!['set', 'unset'].includes(method) || !c.commandNames.includes(name) || extra.length ||
       (method === 'set' ? !command?.trim() : command !== undefined)) fail('Use commands show|set|unset <test|typecheck|build|lint> ["command"].');
-  if (phaseIndex(state.phase) > phaseIndex('approved') && !ctx.ask()) fail('Ask the developer before changing commands in this phase.');
+  if (phaseIndex(state.phase) > phaseIndex('approved') && !(state.greenfield && state.phase === 'scaffold') && !ctx.ask()) {
+    fail('Ask the developer before changing commands in this phase.');
+  }
   if (method === 'set') state.commands[name] = command;
   else delete state.commands[name];
   delete state.baseline[name];

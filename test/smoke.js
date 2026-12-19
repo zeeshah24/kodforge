@@ -68,8 +68,38 @@ function repo(config = {}) {
   };
   return { cwd, git, phase, advance, hook, check, approve, agent, skill, plan, init, configured, enterPlan, toTests, toImplement, toRun, toVerify };
 }
+function emptyRepo(ignore) {
+  const cwd = fs.mkdtempSync(path.join(temp, 'empty-repo-'));
+  const git = (...args) => okay(spawnSync('git', args, { cwd, encoding: 'utf8' }));
+  git('init', '-q');
+  if (ignore !== undefined) put(cwd, '.gitignore', ignore);
+  const phase = (...args) => cli(cwd, 'phase', args);
+  const advance = (...args) => JSON.parse(okay(phase(...args)));
+  const identity = { GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.test',
+    GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.test' };
+  const init = (...args) => JSON.parse(okay(cli(cwd, 'phase', ['init', 'fixture', ...args], null, identity)));
+  const hook = (file, tool, input = {}, response = {}) => okay(cli(cwd, file, [],
+    { cwd, tool_name: tool, tool_input: input, tool_response: response }));
+  const check = (...args) => cli(cwd, 'check', args);
+  const approve = (answer = 'Approve') => hook('log-activity', 'AskUserQuestion', {},
+    { answers: { 'Approve the kodforge plan?': answer } });
+  return { cwd, git, phase, advance, init, hook, check, approve };
+}
 const denied = out => assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny');
 const allowed = out => assert.equal(out, '');
+function greenfieldPlan(r, stack = 'JavaScript with Node.js, a src/ layout and a tests/ directory.') {
+  put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Stack and structure\n' + stack +
+    '\n\n## Consumers\nnone, new project\n');
+}
+function greenfieldScaffold(r, stack) {
+  r.init('--greenfield');
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  greenfieldPlan(r, stack);
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'scaffold');
+}
 function bugfixToImplement(r) {
   r.init('--bugfix');
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
@@ -106,6 +136,37 @@ test('linear navigation, backward moves, story keys and unfinished archive', () 
   assert.equal(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge-TEAM_1-42/state.json'))).closed.unfinished, true);
 });
 
+test('green-field init creates an isolated initial commit and records its base', () => {
+  const r = emptyRepo();
+  refused(r.phase('init', 'fixture'), /--greenfield/);
+  put(r.cwd, 'README.md', '# Unstaged project file\n');
+  const initialized = r.init('--greenfield');
+  const base = r.git('rev-parse', 'HEAD').trim();
+  assert.equal(r.git('rev-list', '--count', 'HEAD').trim(), '1');
+  assert.equal(r.git('show', '--pretty=format:', '--name-only', 'HEAD').trim(), '.gitignore');
+  assert.equal(fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8'), '.kodforge*\n');
+  assert.equal(initialized.greenfield, true);
+  assert.equal(initialized.base, base);
+  assert.match(r.git('status', '--short'), /README\.md/);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/state.json'))).greenfield, true);
+});
+
+test('green-field init with an existing ignore file creates an empty commit and accepts light and story', () => {
+  const r = emptyRepo('.kodforge*\n# Keep this file unchanged.\n');
+  const before = fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8');
+  put(r.cwd, 'staged.js', 'module.exports = 1;\n');
+  r.git('add', 'staged.js');
+  const initialized = r.init('--greenfield', '--light', '--story', 'TEAM-42');
+  assert.match(r.git('status', '--short'), /^A  staged\.js/m);
+  assert.equal(r.git('rev-list', '--count', 'HEAD').trim(), '1');
+  assert.equal(r.git('show', '--pretty=format:', '--name-only', 'HEAD').trim(), '');
+  assert.equal(fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8'), before);
+  assert.equal(initialized.greenfield, true);
+  assert.equal(initialized.track, 'fast');
+  assert.equal(initialized.story, 'TEAM-42');
+  assert.equal(initialized.base, r.git('rev-parse', 'HEAD').trim());
+});
+
 test('approval requires a human answer and refuses missing Consumers, test and baseline', () => {
   const r = repo();
   r.init(); r.enterPlan(); r.plan('| Thing that changes | Consumer path:line | What happens |\n| --- | --- | --- |');
@@ -133,9 +194,98 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   r.advance('set', 'approved');
 });
 
+test('green-field approval requires Stack and structure but skips Consumers and baselines', () => {
+  refused(emptyRepo().phase('init', 'fixture', '--bugfix', '--greenfield'), /--greenfield and --bugfix/);
+  const r = emptyRepo();
+  const initialized = r.init('--greenfield');
+  assert.equal(initialized.greenfield, true);
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  greenfieldPlan(r, 'Green-field: language/framework, test runner, directory layout and the files scaffold creates. Existing repositories: n/a.');
+  r.approve();
+  refused(r.phase('set', 'approved'), /Plan needs a filled ## Stack and structure section/);
+  greenfieldPlan(r);
+  r.approve();
+  const approved = r.advance('set', 'approved');
+  assert.equal(approved.phase, 'approved');
+  assert.equal(approved.greenfield, true);
+});
+
+test('green-field scaffold allows setup and requires a passing scaffold baseline before tests', () => {
+  const r = emptyRepo();
+  greenfieldScaffold(r);
+  assert.equal(r.advance('status').greenfield, true);
+  assert.equal(core.phaseAllows('scaffold', 'package.json'), true);
+  assert.equal(core.phaseAllows('scaffold', 'src/index.js'), true);
+  assert.equal(core.phaseAllows('scaffold', '.kodforge/state.json'), false);
+  put(r.cwd, 'package.json', '{"name":"greenfield-fixture"}\n');
+  put(r.cwd, 'src/index.js', 'module.exports = false;\n');
+  put(r.cwd, 'check-fixture.js', [
+    "if (require('fs').existsSync('tests/red.spec.js') && !require('./src/index.js')) {",
+    "  console.error('AssertionError: scaffold behavior is false'); process.exitCode = 1;",
+    '}'
+  ].join('\n'));
+  r.advance('commands', 'set', 'test', 'node check-fixture.js');
+  okay(r.check('--baseline'));
+  const baseline = JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/state.json'))).baseline.test;
+  assert.equal(baseline.exitCode, 0);
+  assert.ok(baseline.ts >= JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/state.json')))
+    .history.findLast(item => item.phase === 'scaffold').ts);
+  assert.equal(r.advance('set', 'tests').phase, 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError: scaffold behavior is false/);
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+  put(r.cwd, 'src/index.js', 'module.exports = true;\n' + Array(50).fill('// feature').join('\n') + '\n');
+  okay(r.check('test'));
+  r.advance('set', 'plan');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'scaffold');
+  okay(r.check('--baseline'));
+  assert.equal(r.advance('set', 'tests').phase, 'tests');
+});
+
+test('green-field scaffold rejects missing or failing test baselines, missing command baselines, and oversized code', () => {
+  const missing = emptyRepo();
+  greenfieldScaffold(missing);
+  missing.advance('commands', 'set', 'test', 'node check-fixture.js');
+  refused(missing.phase('set', 'tests'), /Scaffold must end with a passing test baseline/);
+
+  const failing = emptyRepo();
+  greenfieldScaffold(failing);
+  put(failing.cwd, 'check-fixture.js', 'process.exitCode = 1;\n');
+  failing.advance('commands', 'set', 'test', 'node check-fixture.js');
+  okay(failing.check('--baseline'));
+  refused(failing.phase('set', 'tests'), /Scaffold must end with a passing test baseline/);
+
+  const otherCommand = emptyRepo();
+  greenfieldScaffold(otherCommand);
+  put(otherCommand.cwd, 'check-fixture.js', '');
+  otherCommand.advance('commands', 'set', 'test', 'node check-fixture.js');
+  otherCommand.advance('commands', 'set', 'lint', 'node check-fixture.js');
+  okay(otherCommand.check('test', '--baseline'));
+  refused(otherCommand.phase('set', 'tests'), /Record a baseline for lint/);
+
+  const oversized = emptyRepo();
+  greenfieldScaffold(oversized);
+  put(oversized.cwd, 'src/index.js', Array(41).fill('module.exports = false;').join('\n') + '\n');
+  put(oversized.cwd, 'check-fixture.js', '');
+  oversized.advance('commands', 'set', 'test', 'node check-fixture.js');
+  okay(oversized.check('--baseline'));
+  refused(oversized.phase('set', 'tests'), /Scaffold allows at most 40 production lines \(now 41\); move feature code to implement/);
+});
+
+test('run-tests refuses baselines outside green-field scaffold', () => {
+  const r = repo();
+  r.toTests();
+  refused(cli(r.cwd, 'run-tests', ['--baseline', '--label', 'cmd:test', '--', 'node check-fixture.js']),
+    /A baseline requires an exact configured command during explore, clarify, plan or green-field scaffold/);
+});
+
 test('red gate refuses no runs and passing runs, then allows real failure', () => {
   const r = repo();
   r.toTests();
+  refused(r.phase('set', 'scaffold'), /only for green-field runs/);
   refused(r.phase('set', 'implement'), /failing test run/);
   okay(r.check('test'));
   refused(r.phase('set', 'implement'), /failing test run/);
@@ -251,14 +401,17 @@ test('small change autoskips refactor; fast track skips clarify/refactor/docs bu
   let result = f.advance('set', 'plan');
   assert.deepEqual(result.skips.map(x => [x.phase, x.reason]), [['clarify', 'fast track']]);
   f.plan(); refused(f.phase('set', 'approved'), /Developer plan approval/);
-  f.approve(); f.advance('set', 'approved'); f.advance('set', 'tests');
+  f.approve(); f.advance('set', 'approved');
+  const tests = f.advance('set', 'tests');
+  assert.ok(tests.skips.some(item => item.phase === 'scaffold' && item.reason === 'not green-field'));
   put(f.cwd, 'tests/red.spec.js', '// red'); refused(f.check('test'), /AssertionError/);
   f.advance('set', 'implement'); put(f.cwd, 'app.js', 'module.exports = true;\n'); okay(f.check('test'));
   f.advance('set', 'run'); f.advance('set', 'review'); okay(f.check('test'));
   f.skill('code-review'); f.skill('security-review'); f.advance('set', 'verify'); f.agent('requirements-verifier');
   refused(f.check(), /baseline failure/);
   result = f.advance('set', 'final');
-  assert.deepEqual(result.skips.map(x => [x.phase, x.reason]), [['clarify', 'fast track'], ['refactor', 'fast track'], ['docs', 'fast track']]);
+  assert.deepEqual(result.skips.map(x => [x.phase, x.reason]),
+    [['clarify', 'fast track'], ['scaffold', 'not green-field'], ['refactor', 'fast track'], ['docs', 'fast track']]);
 });
 
 test('force needs recent answer and records the problem/reason', () => {
