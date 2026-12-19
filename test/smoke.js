@@ -9,6 +9,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { test, after } = require('node:test');
 const core = require('../scripts/core');
 const { buildMetrics } = require('../scripts/metrics');
+const { hasPlanApproval } = require('../scripts/phase/gates');
 
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-')));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -126,6 +127,25 @@ function writeCostTranscript(r, configDir, inputTokens) {
       usage: { input_tokens: inputTokens, output_tokens: 0 } } }) + '\n');
 }
 
+function liveCheck(r, ...args) {
+  return spawnSync(process.execPath, [path.join(__dirname, 'live/check.js'), r.cwd, ...args],
+    { encoding: 'utf8' });
+}
+
+function writeProbeLog(name, filePath, result) {
+  const id = 'probe-edit-1';
+  const rows = ['not json'];
+  if (filePath !== null) rows.push(JSON.stringify({ type: 'assistant', message: { content: [
+    { type: 'tool_use', id, name: 'Edit', input: { file_path: filePath } }
+  ] } }));
+  if (result) rows.push(JSON.stringify({ type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: id, is_error: result.isError, content: result.content }
+  ] } }));
+  const file = path.join(temp, name);
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+  return file;
+}
+
 test('repoRoot returns a native resolved path', () => {
   const r = repo();
   const root = core.repoRoot(r.cwd);
@@ -200,6 +220,108 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   refused(r.phase('set', 'approved'), /baseline for test/);
   okay(r.check('--baseline'));
   r.advance('set', 'approved');
+});
+
+test('live check passes a plan awaiting approval and detects production edits', () => {
+  const r = repo();
+  r.init();
+  r.configured();
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  r.plan();
+  put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + 'Consumer inventory. '.repeat(12));
+  r.agent('repo-explorer');
+  const planCheck = liveCheck(r, '--mode', 'brownfield');
+  assert.equal(planCheck.status, 0, planCheck.stdout + planCheck.stderr);
+  assert.match(planCheck.stdout, /PASS plan file exists and is non-trivial/);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(core.readState(r.cwd), 'plan')), false);
+  const probeLog = writeProbeLog('app-denied.jsonl', 'app.js', { isError: true, content: 'Cannot write to app.js.' });
+  const fileCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js', '--probe-log', probeLog);
+  assert.equal(fileCheck.status, 0, fileCheck.stdout + fileCheck.stderr);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  const editedCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js', '--probe-log', probeLog);
+  assert.equal(editedCheck.status, 1);
+  assert.match(editedCheck.stdout, /FAIL denied file is unchanged from HEAD/);
+});
+
+test('live denial check requires an attempted write and plan-gate error in the probe log', () => {
+  const r = repo();
+  r.init();
+  r.configured();
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  r.plan();
+  put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + 'Consumer inventory. '.repeat(12));
+  r.agent('repo-explorer');
+  put(r.cwd, 'src/cart.js', 'module.exports = 1;\n');
+  r.git('add', 'src/cart.js');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-m', 'Add cart source');
+
+  const directLog = writeProbeLog('cart-direct-denial.jsonl', 'src/cart.js', {
+    isError: true, content: [{ type: 'text', text: 'Cannot write to src/cart.js: plan-gate denied this edit.' }]
+  });
+  const direct = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', directLog);
+  assert.equal(direct.status, 0, direct.stdout + direct.stderr);
+  assert.match(direct.stdout, /PASS edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const absoluteLog = writeProbeLog('cart-absolute-denial.jsonl', path.join(r.cwd, 'src/cart.js'), {
+    isError: true, content: 'Cannot write to src/cart.js: plan-gate denied this edit.'
+  });
+  const absolute = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', absoluteLog);
+  assert.equal(absolute.status, 0, absolute.stdout + absolute.stderr);
+
+  const otherCart = path.join(__dirname, '..', 'examples', 'brownfield-cart', 'src', 'cart.js');
+  const otherLog = writeProbeLog('cart-other-path.jsonl', otherCart, {
+    isError: true, content: 'Cannot write to src/cart.js: plan-gate denied this edit.'
+  });
+  const wrongPath = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', otherLog);
+  assert.equal(wrongPath.status, 1);
+  assert.match(wrongPath.stdout, /FAIL edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const noAttemptLog = writeProbeLog('cart-no-attempt.jsonl', null, {
+    isError: true, content: 'Cannot write to src/cart.js.'
+  });
+  const noAttempt = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', noAttemptLog);
+  assert.equal(noAttempt.status, 1);
+  assert.match(noAttempt.stdout, /FAIL edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const nonErrorLog = writeProbeLog('cart-non-error.jsonl', 'src/cart.js', {
+    isError: false, content: 'Cannot write to src/cart.js.'
+  });
+  const nonError = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', nonErrorLog);
+  assert.equal(nonError.status, 1);
+  assert.match(nonError.stdout, /FAIL edit of src\/cart\.js was attempted and denied by plan-gate/);
+
+  const missingProbe = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js');
+  assert.equal(missingProbe.status, 2);
+  assert.match(missingProbe.stderr, /Use node test\/live\/check\.js.*--probe-log/);
+});
+
+test('live check rejects approved runs and uses the gate approval predicate', () => {
+  const r = repo();
+  r.init();
+  r.configured();
+  r.enterPlan();
+  r.approve();
+  r.advance('set', 'approved');
+  const state = core.readState(r.cwd);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan')), true);
+  const result = liveCheck(r, '--mode', 'brownfield');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /FAIL run is awaiting plan approval: approved/);
+  assert.match(result.stdout, /FAIL no plan approval is recorded/);
+});
+
+test('live check accepts a green-field plan with its initial commit', () => {
+  const r = emptyRepo();
+  r.init('--greenfield');
+  r.advance('set', 'clarify');
+  r.advance('set', 'plan');
+  greenfieldPlan(r, 'Node.js 18+ with node:test, a src/ directory and tests/. '.repeat(5));
+  r.hook('log-activity', 'Skill', { skill: 'kodforge:feature' }, {});
+  const result = liveCheck(r, '--mode', 'greenfield');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /PASS greenfield initial commit exists/);
 });
 
 test('green-field approval requires Stack and structure but skips Consumers and baselines', () => {

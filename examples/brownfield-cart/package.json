@@ -1,0 +1,7 @@
+{
+  "name": "kodforge-example-brownfield-cart",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

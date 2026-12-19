@@ -5,6 +5,11 @@ const c = require('../core');
 const { estimateRun } = require('../cost');
 const { planPath } = require('./util');
 
+function hasPlanApproval(activity, startedAt) {
+  return activity.findLast(item => item.kind === 'ask' && item.phase === 'plan' && item.ts >= startedAt &&
+    typeof item.approval === 'boolean')?.approval === true;
+}
+
 function context(root, state) {
   const config = c.loadConfig(root);
   const { governance } = config;
@@ -94,10 +99,7 @@ function context(root, state) {
     });
     return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ')] : [];
   }
-  function approvals() {
-    return activity().findLast(item => item.kind === 'ask' && item.phase === 'plan' && item.ts >= phaseStart() &&
-      typeof item.approval === 'boolean')?.approval === true;
-  }
+  const approvals = () => hasPlanApproval(activity(), phaseStart());
   function problemFor(target) {
     const problems = [];
     const enforced = governance.enforceActivity !== false && !lightReopen();
@@ -178,4 +180,4 @@ function context(root, state) {
     activeSince, writeProblem, problemFor };
 }
 
-module.exports = { context };
+module.exports = { context, hasPlanApproval };

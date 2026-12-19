@@ -42,3 +42,5 @@ Update `testPaths`, `failurePatterns.include` / `failurePatterns.ignore`, and `g
 ## Releases
 
 Bump `version` in `.claude-plugin/plugin.json` and the `kodforge` entry in `.claude-plugin/marketplace.json`. Move the `Unreleased` changelog entries under the release version, then tag that commit on `main` as `vX.Y.Z`.
+
+The live workflow also runs on `v*` tag pushes. Before tagging, run it with `workflow_dispatch` to verify Claude Code compatibility; it requires the `ANTHROPIC_API_KEY` repository secret.
