@@ -12,6 +12,8 @@ Base commit:
 
 ## Token usage and cost
 
+## Metrics
+
 ## Baseline comparison
 
 ## Review and verify coverage

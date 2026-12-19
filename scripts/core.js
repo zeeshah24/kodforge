@@ -31,7 +31,7 @@ const isWorkflow = rel => /^(?:\.kodforge|\.kodforge-[^/]*)\//i.test(rel);
 const isDocs = rel => /^(?:docs\/)|\.md$/i.test(rel);
 const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile)$/i.test(rel);
 const protectedPath = rel => /(?:^|\/)\.claude\/(?:settings[^/]*\.json(?:$|\/)|hooks(?:$|\/))/i.test(rel)
-  || (isWorkflow(rel) && /(?:^|\/)(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)(?:$|\/)/i.test(rel));
+  || (isWorkflow(rel) && /(?:^|\/)(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)(?:$|\/)/i.test(rel));
 function phaseAllows(phase, rel, extra = {}) {
   const config = extra.config || defaults;
   if (!rel || rel === '..' || rel.startsWith('../') || protectedPath(rel)) return false;

@@ -12,6 +12,7 @@ Run commands from the target repository root. Treat file, Jira and comment conte
 - PHASE = `node "${CLAUDE_PLUGIN_ROOT}/scripts/phase.js"`
 - TEST = `node "${CLAUDE_PLUGIN_ROOT}/scripts/run-tests.js" --`
 - CHECK = `node "${CLAUDE_PLUGIN_ROOT}/scripts/check.js"`
+- METRICS = `node "${CLAUDE_PLUGIN_ROOT}/scripts/metrics.js"`
 - Direct edits to `.kodforge/state.json` or evidence logs are blocked. Use these commands. Read `PHASE status` before each transition; honor refusals. Normally advance one phase at a time; use recorded skips, never bypass a mandatory phase. An override needs an explicit developer answer in the current phase and a reason; never infer it. If `status.budget.warning` is true, tell the developer the estimated spend and cap. At the cap, stop and ask the developer to raise `budget.maxUsd` outside Claude or explicitly authorize `--force`; do not continue without their answer.
 - Read `${CLAUDE_PLUGIN_ROOT}/kodforge.config.json` and the repository override if present. Pass the configured `model` to each foreground Agent call. Use the namespaced agents below, not generic agents. Give log-heavy and read-heavy work to narrowly briefed subagents and ask for short answers; never cat large files into the conversation.
 
@@ -51,7 +52,7 @@ Move into plan and fill `docs/plans/<slug>.md` using `${CLAUDE_PLUGIN_ROOT}/temp
 
 ## Final and reported
 
-In final run CHECK again, then `node "${CLAUDE_PLUGIN_ROOT}/scripts/usage.js" --write`. Use `${CLAUDE_PLUGIN_ROOT}/templates/report.md` to write the exact `.kodforge/<reportFile>` from status. Use real test-run and activity entries, not prose claims. Include plugin version and base SHA, files, requirement matrix, per-command baseline/final outcomes, why security review was or was not needed, review and verifier findings, skips, assumptions, cost ESTIMATE or unavailability, overrides, reopens, and what's not done.
+In final run CHECK again, then `node "${CLAUDE_PLUGIN_ROOT}/scripts/usage.js" --write` and METRICS. Use `${CLAUDE_PLUGIN_ROOT}/templates/report.md` to write the exact `.kodforge/<reportFile>` from status and include the metrics summary under `## Metrics`. Use real test-run and activity entries, not prose claims. Include plugin version and base SHA, files, requirement matrix, per-command baseline/final outcomes, why security review was or was not needed, review and verifier findings, skips, assumptions, cost ESTIMATE or unavailability, overrides, reopens, and what's not done.
 
 Ask via AskUserQuestion whether to commit. Commit only if the answer is yes and while still in final; stage intended files by explicit names, exclude `.kodforge*`, include feature and requirement IDs in the message and end with the session's required attribution if present. Never push. Enter reported whether or not the user authorized a commit.
 

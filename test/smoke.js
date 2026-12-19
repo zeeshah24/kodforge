@@ -8,6 +8,7 @@ const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 const { test, after } = require('node:test');
 const core = require('../scripts/core');
+const { buildMetrics } = require('../scripts/metrics');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-'));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -42,7 +43,8 @@ function repo(config = {}) {
     { cwd, tool_name: tool, tool_input: input, tool_response: response, ...extra }));
   const check = (...args) => cli(cwd, 'check', args);
   const approve = (answer = 'Approve') => hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Approve the kodforge plan?': answer } });
-  const agent = name => hook('log-activity', 'Agent', { subagent_type: 'kodforge:' + name }, { status: 'completed' });
+  const agent = (name, model) => hook('log-activity', 'Agent',
+    { subagent_type: 'kodforge:' + name, ...(model ? { model } : {}) }, { status: 'completed' });
   const skill = name => hook('log-activity', 'Skill', { skill: name });
   const plan = (body = '| app export | check-fixture.js:1 | update contract |', deletions = 'None.') =>
     put(cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + body + '\n\n## Deletions\n' + deletions + '\n');
@@ -438,6 +440,9 @@ test('reopen restricts phase and target, versions report and archives finished r
   const reopened = other.advance('reopen', 'again', '--light');
   assert.equal(reopened.reportFile, 'report-fixture-v2.md');
   assert.equal(reopened.phase, 'implement');
+  const reopenedMetrics = buildMetrics(other.cwd, JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge/state.json'), 'utf8')));
+  assert.equal(reopenedMetrics.run.completed, false);
+  assert.equal(reopenedMetrics.run.endedAt, null);
   assert.equal(fs.readFileSync(path.join(other.cwd, '.kodforge', final.reportFile), 'utf8'), '# v1');
   refused(other.phase('set', 'run'), /no qualifying run/);
   okay(other.check('test')); other.advance('set', 'run');
@@ -446,7 +451,10 @@ test('reopen restricts phase and target, versions report and archives finished r
   refused(other.check(), /baseline failure/);
   other.advance('set', 'docs'); refused(other.check(), /baseline failure/);
   other.advance('set', 'final'); put(other.cwd, '.kodforge/' + reopened.reportFile, '# v2');
-  other.advance('set', 'reported'); other.init('--story', 'ABC-12');
+  other.git('commit', '--allow-empty', '-m', 'Approved final commit');
+  other.advance('set', 'reported');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge/metrics.json'), 'utf8')).requirements.verifierCurrent, false);
+  other.init('--story', 'ABC-12');
   assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge-fixture/state.json'))).closed.unfinished, false);
 });
 
@@ -929,4 +937,129 @@ test('usage deduplicates final message tokens, attributes phase and subagent, ig
   assert.ok(value.totals.cost > 0);
   assert.match(fs.readFileSync(path.join(r.cwd, '.kodforge/usage.md'), 'utf8'), /Where to save/);
   refused(cli(r.cwd, 'usage', [], null, { CLAUDE_CONFIG_DIR: temp }), /No Claude transcripts/);
+});
+
+test('reported runs write metrics and --all includes archived run totals', () => {
+  const r = repo();
+  const initial = r.init();
+  put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Update app behavior.\n- R2: Preserve the CLI.\n');
+  r.advance('commands', 'set', 'test', 'node check-fixture.js');
+  okay(r.check('--baseline'));
+  r.enterPlan();
+  put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n| app export | check-fixture.js:1 | update behavior |\n\n## Test plan\nR1: add a behavior regression test.\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  r.skill('code-review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.agent('requirements-verifier');
+  r.advance('set', 'docs');
+  okay(r.check('test'));
+  r.advance('set', 'final');
+  okay(r.check('test'));
+  const final = JSON.parse(okay(r.phase('status')));
+  put(r.cwd, '.kodforge/' + final.reportFile, '# Report\n');
+  r.git('add', 'app.js', 'tests/red.spec.js');
+  r.git('commit', '-m', 'Approved final commit');
+  r.advance('set', 'reported');
+  const saved = JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/metrics.json'), 'utf8'));
+  assert.equal(saved.requirements.verifierCurrent, true);
+  assert.equal(saved.schemaVersion, 1);
+  assert.equal(saved.run.completed, true);
+  assert.equal(saved.run.startedAt, initial.history[0].ts);
+  assert.equal(saved.tests.redFirst, true);
+  assert.ok(saved.requirements.total > 0);
+  assert.equal(saved.requirements.withPlannedTests, 1);
+  assert.equal(saved.requirements.coveragePct, 50);
+  assert.ok(saved.time.byPhase.explore >= 0);
+
+  r.init();
+  const output = okay(cli(r.cwd, 'metrics', ['--all']));
+  assert.equal((output.match(/^\| fixture \|/gm) || []).length, 2);
+  assert.match(output, /^\| TOTALS \|/m);
+  const aggregated = JSON.parse(okay(cli(r.cwd, 'metrics', ['--all', '--json'])));
+  assert.equal(aggregated.runs.length, 2);
+  assert.equal(aggregated.totals.runs, 2);
+  assert.equal(aggregated.totals.completionRatePct, 50);
+  assert.equal(aggregated.skipped, 0);
+});
+
+test('abandoned runs are measured before archiving and count as incomplete', () => {
+  const r = repo();
+  r.init();
+  r.advance('set', 'clarify');
+  r.init();
+  const archived = JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge-fixture/metrics.json'), 'utf8'));
+  assert.equal(archived.run.completed, false);
+  const aggregated = JSON.parse(okay(cli(r.cwd, 'metrics', ['--all', '--json'])));
+  assert.equal(aggregated.runs.length, 2);
+  assert.equal(aggregated.skipped, 0);
+  assert.equal(aggregated.totals.completionRatePct, 0);
+});
+
+test('refused gates are logged, counted, and protected from hooks', () => {
+  const r = repo();
+  r.init();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  refused(r.phase('set', 'clarify'), /Forbidden phase-exit changes/);
+  const rows = core.readJsonl(path.join(r.cwd, '.kodforge/gate-log.jsonl'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].phase, 'explore');
+  assert.equal(rows[0].target, 'clarify');
+  assert.ok(rows[0].problems.length);
+  assert.equal(buildMetrics(r.cwd, core.readState(r.cwd)).gates.blocks, 1);
+  denied(r.hook('plan-gate', 'Write', { file_path: path.join(r.cwd, '.kodforge/gate-log.jsonl') }));
+  denied(r.hook('plan-gate', 'Bash', { command: 'echo forged >> .kodforge/gate-log.jsonl' }));
+});
+
+test('metrics count implementer escalation model from activity evidence', () => {
+  const r = repo();
+  r.init();
+  r.agent('implementer', 'opus');
+  r.agent('implementer', 'sonnet');
+  const rows = core.readActivity(r.cwd).filter(row => row.kind === 'agent' && row.name === 'implementer');
+  assert.deepEqual(rows.map(row => row.model), ['opus', 'sonnet']);
+  assert.equal(buildMetrics(r.cwd, core.readState(r.cwd)).escalations, 1);
+  assert.match(okay(cli(r.cwd, 'metrics')), /^# Recorded DX metrics/);
+});
+
+test('metrics estimate developer waiting time from transcripts and return null without them', () => {
+  const r = repo();
+  r.init();
+  const state = core.readState(r.cwd);
+  const started = Date.now() - 600000;
+  state.history[0].ts = new Date(started).toISOString();
+  const configDir = fs.mkdtempSync(path.join(temp, 'claude-metrics-'));
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  try {
+    const noTranscripts = buildMetrics(r.cwd, state);
+    assert.equal(noTranscripts.time.waitingOnDeveloperMinutes, null);
+    assert.equal(noTranscripts.time.agentActiveMinutes, null);
+    const ask = started + 100000;
+    const result = ask + 120000;
+    const prompt = result + 60000;
+    const row = (type, timestamp, message) => JSON.stringify({ type, timestamp: new Date(timestamp).toISOString(), message });
+    const project = path.join('projects', r.cwd.replace(/[^a-z0-9]/gi, '-'));
+    put(configDir, path.join(project, 'session.jsonl'), [
+      row('assistant', ask, { content: [{ type: 'tool_use', id: 'ask-1', name: 'AskUserQuestion' }], stop_reason: 'tool_use' }),
+      row('user', result, { content: [{ type: 'tool_result', tool_use_id: 'ask-1', content: 'Answered' }] }),
+      row('assistant', result, { content: [{ type: 'text', text: 'Thanks.' }], stop_reason: 'end_turn' }),
+      row('user', prompt, { content: [{ type: 'text', text: 'Continue.' }] })
+    ].join('\n') + '\n');
+    const withTranscripts = buildMetrics(r.cwd, state);
+    assert.ok(Math.abs(withTranscripts.time.waitingOnDeveloperMinutes - 3) < 0.01);
+    assert.ok(withTranscripts.time.agentActiveMinutes > 0);
+  } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previous;
+  }
 });
