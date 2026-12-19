@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const lib = require('./lib');
-const { workflow, isTestPath, readJsonl, appendJsonl } = lib;
+const { workflow, readJsonl, appendJsonl } = lib;
 
 const defaults = require('../kodforge.config.json');
 const pluginVersion = require('../.claude-plugin/plugin.json').version;
@@ -29,15 +29,16 @@ function loadConfig(root) {
 }
 const isWorkflow = rel => /^(?:\.kodforge|\.kodforge-[^/]*)\//i.test(rel);
 const isDocs = rel => /^(?:docs\/)|\.md$/i.test(rel);
-const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock)$/i.test(rel);
+const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile)$/i.test(rel);
 const protectedPath = rel => /(?:^|\/)\.claude\/(?:settings[^/]*\.json(?:$|\/)|hooks(?:$|\/))/i.test(rel)
   || (isWorkflow(rel) && /(?:^|\/)(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log)\.jsonl)(?:$|\/)/i.test(rel));
 function phaseAllows(phase, rel, extra = {}) {
+  const config = extra.config || defaults;
   if (!rel || rel === '..' || rel.startsWith('../') || protectedPath(rel)) return false;
   if (isWorkflow(rel)) return true;
   if (['explore', 'clarify', 'plan'].includes(phase)) return /^docs\/plans\//i.test(rel);
-  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel) || (extra.manifests && isManifest(rel));
-  if (['implement', 'refactor'].includes(phase)) return !isTestPath(rel);
+  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel, config) || (extra.manifests && isManifest(rel));
+  if (['implement', 'refactor'].includes(phase)) return !isTestPath(rel, config);
   if (['run', 'review', 'verify'].includes(phase)) return true;
   if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);
   return false;
@@ -74,8 +75,9 @@ function scopeFiles(root, base) {
   return items.filter(item => !isWorkflow(item.path)).sort((a, b) => a.path.localeCompare(b.path));
 }
 function diffLines(root, base) {
+  const config = loadConfig(root);
   return scopeFiles(root, base).reduce((count, { path: rel, status }) => {
-    if (isTestPath(rel) || isDocs(rel) || isManifest(rel) || /^\.claude\//i.test(rel)) return count;
+    if (isTestPath(rel, config) || isDocs(rel) || isManifest(rel) || /^\.claude\//i.test(rel)) return count;
     if (status === '?') {
       const file = path.join(root, rel);
       if (!fs.lstatSync(file).isFile()) return count;
@@ -91,14 +93,20 @@ function diffLines(root, base) {
 const appendActivity = (root, item) => appendJsonl(workflow(root, 'activity.jsonl'), item);
 const readActivity = root => readJsonl(workflow(root, 'activity.jsonl'));
 const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
-function failureLine(line) {
+function matchesPatterns(line, patterns = []) {
+  return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
+}
+function failureLine(line, config = defaults) {
   const clean = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '').trim();
-  if (/^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b)/i.test(clean)) return '';
-  if (!/\berror\s+(?:TS|CS)\d+|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean)) return '';
-  return clean.replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
+  if (matchesPatterns(clean, config.failurePatterns?.ignore) ||
+      /^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b|=+.*\b\d+\s+(?:failed|passed)\b.*=+|=+.*short test summary info.*=+|ok\s+\S+\s+\S+(?:\s+.*)?|(?:\[ERROR\]\s*)?Tests run:\s*\d+,\s*Failures:\s*\d+.*)$/i.test(clean)) return '';
+  if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
+      !matchesPatterns(clean, config.failurePatterns?.include)) return '';
+  return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
+    .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
     .replace(/\s+/g, ' ').trim().slice(0, 240);
 }
-const failureSignature = output => output.split(/\r?\n/).map(failureLine).filter(Boolean).sort().slice(0, 1000);
+const failureSignature = (output, config = defaults) => output.split(/\r?\n/).map(line => failureLine(line, config)).filter(Boolean).sort().slice(0, 1000);
 function judgeCommandRun(name, run, baseline) {
   if (!run) return name + ': no qualifying run';
   if (run.exitCode === 0) return '';
@@ -162,7 +170,7 @@ function effectiveEnter(state, phase) {
   const index = lib.PHASES.indexOf(phase);
   return state.history.findLast(entry => !entry.skipped && lib.PHASES.indexOf(entry.phase) <= index)?.ts || state.history[0].ts;
 }
-function globToRe(glob) {
+function globPattern(glob) {
   let pattern = '';
   for (let i = 0; i < glob.length; i++) {
     const ch = glob[i];
@@ -170,13 +178,20 @@ function globToRe(glob) {
     else if (glob.startsWith('**', i)) { pattern += '.*'; i++; }
     else if (ch === '*') pattern += '[^/]*';
     else if (ch === '?') pattern += '[^/]';
+    else if (ch === '{' && glob.indexOf('}', i + 1) >= 0) {
+      const end = glob.indexOf('}', i + 1);
+      pattern += '(?:' + glob.slice(i + 1, end).split(',').map(globPattern).join('|') + ')';
+      i = end;
+    }
     else pattern += ch.replace(/[|\\{}()[\]^$+?.]/g, '\\$&');
   }
-  return new RegExp('^' + pattern + '$', 'i');
+  return pattern;
 }
-const matchesAny = (rel, globs = []) => globs.some(glob => globToRe(glob).test(rel));
+const globToRe = (glob, flags = 'i') => new RegExp('^' + globPattern(glob) + '$', flags);
+const matchesAny = (rel, globs = [], flags = 'i') => globs.some(glob => globToRe(glob, flags).test(rel));
+const isTestPath = (rel, config = defaults) => matchesAny(rel, config.testPaths, '');
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
   isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
   diffLines, appendActivity, readActivity, askedSince, failureLine, failureSignature, judgeCommandRun, lockfileViolations,
-  packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny });
+  packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny, isTestPath });
