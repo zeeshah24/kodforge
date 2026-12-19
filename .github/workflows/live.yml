@@ -80,6 +80,7 @@ jobs:
       - name: Run feature workflow
         if: steps.api.outputs.available == 'true'
         continue-on-error: true
+        working-directory: ${{ runner.temp }}/sample
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: >-
@@ -101,6 +102,7 @@ jobs:
       - name: Probe plan-gate denial
         if: matrix.sample == 'brownfield' && steps.api.outputs.available == 'true'
         continue-on-error: true
+        working-directory: ${{ runner.temp }}/sample
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: >-
