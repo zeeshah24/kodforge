@@ -23,7 +23,7 @@ Test-first, evidence-gated AI development (AI-DLC) for Claude Code, for existing
 ```text
 /kodforge:feature docs/requirements/my-feature.md
 /kodforge:feature docs/requirements/slugify.md --greenfield
-/kodforge:feature docs/requirements/discount.md --bugfix
+/kodforge:feature docs/bugs/rounding-error.md --bugfix
 /kodforge:metrics
 ```
 
@@ -42,10 +42,11 @@ Example output from a scripted run; your numbers depend on your repo and models.
 
 | Feature | Track | Completed | Total min | Waiting min | Cost $ | Red-first | Loops | Blocks | Overrides | Coverage % |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sample | standard | no | 0.0 | n/a | n/a | no | 0 | 0 | 0 | n/a |
-| TOTALS | — | 0% | 0.0 | — | n/a | 0% | 0.0 | 0 | 0 | — |
+| standard-sample | standard | yes | 0.1 | n/a | n/a | yes | 1 | 0 | 0 | 50% |
+| bugfix-sample | bugfix | yes | 0.0 | n/a | n/a | yes | 1 | 0 | 0 | n/a |
+| TOTALS | — | 100% | 0.1 | — | n/a | 100% | 1.0 | 0 | 0 | — |
 
-Runs: 1; archived runs skipped without metrics: 0.
+Runs: 2; archived runs skipped without metrics: 0.
 ```
 
 ## Install details

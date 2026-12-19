@@ -27,7 +27,7 @@ Notable user-facing changes are recorded here.
 ### Fixed
 
 - (#6) Rust panic thread IDs no longer create distinct failure signatures, and dependency-policy assessment errors fail closed when enforcement applies.
-- Plugin network declarations include the configured Jira host, and the repository privacy policy documents local evidence and no telemetry.
+- Plugin metadata declares Atlassian Cloud (`*.atlassian.net`) as the only network host, and PRIVACY.md documents that evidence stays local with no telemetry.
 
 ## [0.1.0]
 
