@@ -26,17 +26,19 @@ function probeRows(file) {
   }
 }
 
+function realPath(file) {
+  const resolved = path.resolve(file);
+  try { return fs.realpathSync.native(resolved); }
+  catch { return resolved; }
+}
+
 function matchesDeniedPath(root, candidate, deniedFile) {
   if (typeof candidate !== 'string' || !candidate.trim()) return false;
-  const denied = path.resolve(root, deniedFile);
-  const deniedRelative = path.relative(root, denied).replace(/\\/g, '/');
-  if (!deniedRelative || deniedRelative === '..' || deniedRelative.startsWith('../') ||
-      path.isAbsolute(deniedRelative)) return false;
-  const candidatePath = candidate.replace(/\\/g, '/');
-  const resolvedCandidate = path.resolve(root, candidate).replace(/\\/g, '/');
-  const resolvedDenied = denied.replace(/\\/g, '/');
-  return resolvedCandidate === resolvedDenied || candidatePath === deniedRelative ||
-    candidatePath.endsWith('/' + deniedRelative) || resolvedCandidate.endsWith('/' + deniedRelative);
+  const realRoot = realPath(root);
+  const resolveFromRoot = file => realPath(path.resolve(realRoot, file.replace(/\\/g, path.sep)));
+  const resolvedCandidate = resolveFromRoot(candidate).replace(/\\/g, '/');
+  const resolvedDenied = resolveFromRoot(deniedFile).replace(/\\/g, '/');
+  return resolvedCandidate === resolvedDenied;
 }
 
 function toolResultText(content) {

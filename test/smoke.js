@@ -264,11 +264,19 @@ test('live denial check requires an attempted write and plan-gate error in the p
   assert.equal(direct.status, 0, direct.stdout + direct.stderr);
   assert.match(direct.stdout, /PASS edit of src\/cart\.js was attempted and denied by plan-gate/);
 
-  const suffixLog = writeProbeLog('cart-suffix-denial.jsonl', '/runner/work/sample/src/cart.js', {
+  const absoluteLog = writeProbeLog('cart-absolute-denial.jsonl', path.join(r.cwd, 'src/cart.js'), {
     isError: true, content: 'Cannot write to src/cart.js: plan-gate denied this edit.'
   });
-  const suffix = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', suffixLog);
-  assert.equal(suffix.status, 0, suffix.stdout + suffix.stderr);
+  const absolute = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', absoluteLog);
+  assert.equal(absolute.status, 0, absolute.stdout + absolute.stderr);
+
+  const otherCart = path.join(__dirname, '..', 'examples', 'brownfield-cart', 'src', 'cart.js');
+  const otherLog = writeProbeLog('cart-other-path.jsonl', otherCart, {
+    isError: true, content: 'Cannot write to src/cart.js: plan-gate denied this edit.'
+  });
+  const wrongPath = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'src/cart.js', '--probe-log', otherLog);
+  assert.equal(wrongPath.status, 1);
+  assert.match(wrongPath.stdout, /FAIL edit of src\/cart\.js was attempted and denied by plan-gate/);
 
   const noAttemptLog = writeProbeLog('cart-no-attempt.jsonl', null, {
     isError: true, content: 'Cannot write to src/cart.js.'
