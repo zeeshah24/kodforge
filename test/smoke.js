@@ -183,10 +183,13 @@ test('red requires a command failure with new failure lines', () => {
   }
   for (const tail of [
     './run-tests.sh: line 3: jest: command not found',
-    './run-tests.sh: 3: jest: not found'
+    './run-tests.sh: 3: jest: not found',
+    'scripts/test: 3: jest: not found'
   ]) assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
   assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
   assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError: 404: user: not found'],
+    tail: 'AssertionError: 404: user: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError [ERR_ASSERTION]: not found'], tail: 'AssertionError [ERR_ASSERTION]: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: user: not found'], tail: 'Error: user: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
@@ -622,6 +625,18 @@ test('test harness includes npm lifecycle scripts for command-token scripts', ()
   manifest.scripts.precheck = 'node -e "process.exit(1)"';
   put(r.cwd, 'package.json', JSON.stringify(manifest) + '\n');
   assert.notEqual(core.testHarness(r.cwd, state)['package.json'], before['package.json']);
+});
+
+test('test harness ignores files named only by non-test commands', () => {
+  const r = repo();
+  put(r.cwd, 'src/index.ts', 'export const answer = 1;\n');
+  r.git('add', 'src/index.ts');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'lint target');
+  const state = { commands: { lint: 'eslint src/index.ts', test: 'node --test' } };
+  const before = core.testHarness(r.cwd, state);
+  assert.equal(Object.hasOwn(before, 'src/index.ts'), false);
+  put(r.cwd, 'src/index.ts', 'export const answer = 2;\n');
+  assert.deepEqual(core.testHarness(r.cwd, state), before);
 });
 
 test('test harness includes command files only when tracked', () => {

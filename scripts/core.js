@@ -171,7 +171,7 @@ function redProblem(run, baseline) {
   if (!run) return 'test: no qualifying run';
   if (run.exitCode === 0) return 'test: passed; a red run must fail.';
   if ([126, 127].includes(run.exitCode) ||
-      /^(?:\S*\/)?(?:ba|z|da|k)?sh:(?: line \d+:| \d+:)? \S+: (?:command )?not found\b|^(?:\S*\/)?zsh: command not found: \S+|^\S+: line \d+: \S+: (?:command )?not found\b|^\S+: \d+: \S+: not found\b|is not recognized as an internal or external command|The system cannot find the path specified/im.test(run.tail || '')) {
+      /^(?:\S*\/)?(?:ba|z|da|k)?sh:(?: line \d+:| \d+:)? \S+: (?:command )?not found\b|^(?:\S*\/)?zsh: command not found: \S+|^(?:\S*\/\S+|\S+\.(?:sh|bash|zsh|ksh)): (?:line )?\d+: \S+: (?:command )?not found\b|is not recognized as an internal or external command|The system cannot find the path specified/im.test(run.tail || '')) {
     return 'test: the command could not start (exit ' + run.exitCode + '); fix the test command or runner setup before recording the red run.';
   }
   if (newFailureLines(run, baseline) === 0) {
@@ -291,8 +291,10 @@ function addedSkipMarkers(root, base, config = defaults) {
   return hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 }
 function testHarness(root, state, config = defaults) {
-  const tokens = Object.values(state.commands || {}).flatMap(command => String(command).split(/\s+/)
+  const commandTokens = Object.values(state.commands || {}).flatMap(command => String(command).split(/\s+/)
     .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean));
+  const testTokens = String(state.commands?.test || '').split(/\s+/)
+    .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean);
   const files = new Set();
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
   const tracked = git(root, ['ls-files', '-c', '-z']);
@@ -306,7 +308,7 @@ function testHarness(root, state, config = defaults) {
   for (const rel of listedFiles) {
     if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
   }
-  for (const token of tokens) {
+  for (const token of testTokens) {
     if (token.split(/[\\/]+/).includes('..')) continue;
     const absolute = path.resolve(root, token);
     const rel = path.relative(root, absolute);
@@ -316,7 +318,7 @@ function testHarness(root, state, config = defaults) {
     if (!isWorkflow(relative) && (trackedFiles.has(relative) ||
         listedFiles.has(relative) && (!extension || commandRunnerExtensions.has(extension)))) files.add(relative);
   }
-  const commandKeys = new Set(tokens);
+  const commandKeys = new Set(commandTokens);
   const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);
   const hashContent = (rel, data) => {
     const name = rel.split('/').at(-1);
