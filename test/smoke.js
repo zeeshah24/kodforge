@@ -178,8 +178,12 @@ test('red requires a command failure with new failure lines', () => {
   assert.match(core.redProblem({ exitCode: 127, signature: [], tail: '' }, baseline), /command could not start \(exit 127\)/);
   assert.match(core.redProblem({ exitCode: 1, signature: [], tail: 'foo is not recognized as an internal or external command' }, baseline),
     /command could not start \(exit 1\)/);
+  for (const tail of ['/bin/sh: 1: foo: not found', 'bash: foo: command not found', 'zsh: command not found: foo']) {
+    assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
+  }
   assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
   assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError [ERR_ASSERTION]: not found'], tail: 'AssertionError [ERR_ASSERTION]: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
   assert.equal(core.newFailureLines({ signature: ['one', 'two'] }), 2);
 });
@@ -558,6 +562,44 @@ test('approval freezes plan and requirements and refreezes after returning to pl
   const withoutRequirements = missing.advance('set', 'approved');
   assert.equal(withoutRequirements.approvedPlan.hashes[requirementsRel], 'MISSING');
   assert.equal(fs.existsSync(path.join(missing.cwd, '.kodforge/approved/requirements.md')), false);
+});
+
+test('test harness includes npm lifecycle scripts for command-token scripts', () => {
+  const r = repo();
+  put(r.cwd, 'package.json', JSON.stringify({ scripts: {
+    check: 'node -e "process.exit(0)"',
+    precheck: 'node -e "process.exit(0)"',
+    postcheck: 'node -e "process.exit(0)"'
+  } }) + '\n');
+  r.git('add', 'package.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'custom npm scripts');
+  const state = { commands: { test: 'npm run check' } };
+  const before = core.testHarness(r.cwd, state);
+  const manifest = JSON.parse(fs.readFileSync(path.join(r.cwd, 'package.json'), 'utf8'));
+  manifest.scripts.precheck = 'node -e "process.exit(1)"';
+  put(r.cwd, 'package.json', JSON.stringify(manifest) + '\n');
+  assert.notEqual(core.testHarness(r.cwd, state)['package.json'], before['package.json']);
+});
+
+test('test harness includes command files only when tracked', () => {
+  const r = repo();
+  put(r.cwd, 'report.json', '{"generated":true}\n');
+  const state = { commands: { test: 'node report.json' } };
+  assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), false);
+  r.git('add', 'report.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track command file');
+  assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
+});
+
+test('test setup files are editable in tests but not plan', () => {
+  const tests = repo();
+  tests.toTests();
+  allowed(tests.hook('plan-gate', 'Edit', { file_path: 'package.json' }));
+
+  const plan = repo();
+  plan.init();
+  plan.enterPlan();
+  denied(plan.hook('plan-gate', 'Edit', { file_path: 'package.json' }));
 });
 
 test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {

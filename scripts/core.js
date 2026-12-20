@@ -42,7 +42,8 @@ function phaseAllows(phase, rel, extra = {}) {
   if (isWorkflow(rel)) return true;
   if (phase === 'scaffold') return true;
   if (['explore', 'clarify', 'plan'].includes(phase)) return /^docs\/plans\//i.test(rel);
-  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel, config) || (extra.manifests && isManifest(rel));
+  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel, config)
+    || matchesAny(rel, config.testHarnessPaths || [], '') || (extra.manifests && isManifest(rel));
   if (['implement', 'refactor'].includes(phase)) return !isTestPath(rel, config);
   if (['run', 'review', 'verify'].includes(phase)) return true;
   if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);
@@ -161,7 +162,7 @@ function redProblem(run, baseline) {
   if (!run) return 'test: no qualifying run';
   if (run.exitCode === 0) return 'test: passed; a red run must fail.';
   if ([126, 127].includes(run.exitCode) ||
-      /: (?:command )?not found\b|is not recognized as an internal or external command|The system cannot find the path specified/i.test(run.tail || '')) {
+      /^(?:\S*\/)?(?:ba|z|da|k)?sh:(?: line \d+:| \d+:)? \S+: (?:command )?not found\b|^(?:\S*\/)?zsh: command not found: \S+|is not recognized as an internal or external command|The system cannot find the path specified/im.test(run.tail || '')) {
     return 'test: the command could not start (exit ' + run.exitCode + '); fix the test command or runner setup before recording the red run.';
   }
   if (newFailureLines(run, baseline) === 0) {
@@ -285,7 +286,9 @@ function testHarness(root, state, config = defaults) {
     .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean));
   const files = new Set();
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
-  if (listed === null) throw new Error('Could not list test harness files.');
+  const tracked = git(root, ['ls-files', '-c', '-z']);
+  if (listed === null || tracked === null) throw new Error('Could not list test harness files.');
+  const trackedFiles = new Set(tracked.split('\0').filter(Boolean));
   for (const rel of listed.split('\0').filter(Boolean)) {
     if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
   }
@@ -295,7 +298,7 @@ function testHarness(root, state, config = defaults) {
     const rel = path.relative(root, absolute);
     if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
     const relative = rel.split(path.sep).join('/');
-    if (!isWorkflow(relative)) files.add(relative);
+    if (!isWorkflow(relative) && trackedFiles.has(relative)) files.add(relative);
   }
   const commandKeys = new Set(tokens);
   const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);
@@ -308,8 +311,11 @@ function testHarness(root, state, config = defaults) {
       if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
         if (Object.hasOwn(pkg, 'scripts')) {
           const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
+          const commandScripts = [...commandKeys].filter(key => Object.hasOwn(scripts, key));
+          const relevantScripts = new Set([...commandScripts,
+            ...commandScripts.flatMap(key => ['pre' + key, 'post' + key])]);
           selected.scripts = Object.fromEntries(Object.entries(scripts)
-            .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || commandKeys.has(key))
+            .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || relevantScripts.has(key))
             .sort(([a], [b]) => a.localeCompare(b)));
         }
         for (const key of scriptsKeys) if (Object.hasOwn(pkg, key)) selected[key] = pkg[key];
