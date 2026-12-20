@@ -181,9 +181,14 @@ test('red requires a command failure with new failure lines', () => {
   for (const tail of ['/bin/sh: 1: foo: not found', 'bash: foo: command not found', 'zsh: command not found: foo']) {
     assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
   }
+  for (const tail of [
+    './run-tests.sh: line 3: jest: command not found',
+    './run-tests.sh: 3: jest: not found'
+  ]) assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
   assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
   assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError [ERR_ASSERTION]: not found'], tail: 'AssertionError [ERR_ASSERTION]: not found' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: user: not found'], tail: 'Error: user: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
   assert.equal(core.newFailureLines({ signature: ['one', 'two'] }), 2);
 });
@@ -589,6 +594,42 @@ test('test harness includes command files only when tracked', () => {
   r.git('add', 'report.json');
   r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track command file');
   assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
+});
+
+test('test harness freezes untracked runner files and remains stable when staged', () => {
+  const runnerToImplement = () => {
+    const r = repo();
+    put(r.cwd, 'scripts/run-tests.mjs', [
+      "import { existsSync, readFileSync } from 'node:fs';",
+      "if (existsSync('tests/red.spec.js') && !readFileSync('app.js', 'utf8').includes('module.exports = true')) {",
+      "  console.error('AssertionError: new behavior');",
+      '  process.exitCode = 1;',
+      '}'
+    ].join('\n'));
+    r.init();
+    r.advance('commands', 'set', 'test', 'node scripts/run-tests.mjs');
+    r.advance('commands', 'set', 'lint', 'node check-fixture.js lint');
+    okay(r.check('--baseline'));
+    r.enterPlan(); r.approve(); r.advance('set', 'approved'); r.advance('set', 'tests');
+    put(r.cwd, 'tests/red.spec.js', '// red');
+    refused(r.check('test'), /AssertionError/);
+    r.advance('set', 'implement');
+    return r;
+  };
+
+  const edited = runnerToImplement();
+  put(edited.cwd, 'scripts/run-tests.mjs',
+    fs.readFileSync(path.join(edited.cwd, 'scripts/run-tests.mjs'), 'utf8') + '\n// changed\n');
+  refused(edited.phase('set', 'run'), /Test setup changed after tests were frozen: scripts\/run-tests\.mjs/);
+
+  const staged = runnerToImplement();
+  const state = { commands: { test: 'node scripts/run-tests.mjs', lint: 'node check-fixture.js lint' } };
+  const before = core.testHarness(staged.cwd, state);
+  staged.git('add', 'scripts/run-tests.mjs');
+  assert.deepEqual(core.testHarness(staged.cwd, state), before);
+  put(staged.cwd, 'app.js', 'module.exports = true;\n');
+  okay(staged.check('test'));
+  assert.equal(staged.advance('set', 'run').phase, 'run');
 });
 
 test('test setup files are editable in tests but not plan', () => {

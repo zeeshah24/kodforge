@@ -162,7 +162,7 @@ function redProblem(run, baseline) {
   if (!run) return 'test: no qualifying run';
   if (run.exitCode === 0) return 'test: passed; a red run must fail.';
   if ([126, 127].includes(run.exitCode) ||
-      /^(?:\S*\/)?(?:ba|z|da|k)?sh:(?: line \d+:| \d+:)? \S+: (?:command )?not found\b|^(?:\S*\/)?zsh: command not found: \S+|is not recognized as an internal or external command|The system cannot find the path specified/im.test(run.tail || '')) {
+      /^(?:\S*\/)?(?:ba|z|da|k)?sh:(?: line \d+:| \d+:)? \S+: (?:command )?not found\b|^(?:\S*\/)?zsh: command not found: \S+|^\S+: line \d+: \S+: (?:command )?not found\b|^\S+: \d+: \S+: not found\b|is not recognized as an internal or external command|The system cannot find the path specified/im.test(run.tail || '')) {
     return 'test: the command could not start (exit ' + run.exitCode + '); fix the test command or runner setup before recording the red run.';
   }
   if (newFailureLines(run, baseline) === 0) {
@@ -288,8 +288,13 @@ function testHarness(root, state, config = defaults) {
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
   const tracked = git(root, ['ls-files', '-c', '-z']);
   if (listed === null || tracked === null) throw new Error('Could not list test harness files.');
+  const listedFiles = new Set(listed.split('\0').filter(Boolean));
   const trackedFiles = new Set(tracked.split('\0').filter(Boolean));
-  for (const rel of listed.split('\0').filter(Boolean)) {
+  const commandRunnerExtensions = new Set([
+    '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.sh', '.bash', '.zsh', '.ps1',
+    '.psm1', '.cmd', '.bat', '.py', '.rb', '.pl', '.php'
+  ]);
+  for (const rel of listedFiles) {
     if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
   }
   for (const token of tokens) {
@@ -298,7 +303,9 @@ function testHarness(root, state, config = defaults) {
     const rel = path.relative(root, absolute);
     if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
     const relative = rel.split(path.sep).join('/');
-    if (!isWorkflow(relative) && trackedFiles.has(relative)) files.add(relative);
+    const extension = path.extname(relative).toLowerCase();
+    if (!isWorkflow(relative) && (trackedFiles.has(relative) ||
+        listedFiles.has(relative) && (!extension || commandRunnerExtensions.has(extension)))) files.add(relative);
   }
   const commandKeys = new Set(tokens);
   const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);
