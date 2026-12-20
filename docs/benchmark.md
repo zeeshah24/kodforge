@@ -36,7 +36,7 @@ Kodforge stops for plan approval. A headless run can't answer the question, so t
 
 ## Running it
 
-You need Claude Code on PATH and `ANTHROPIC_API_KEY`. Use Linux or macOS.
+You need Claude Code on PATH and `ANTHROPIC_API_KEY`. Use Linux or macOS, on a machine where Kodforge is not installed as a plugin; otherwise the baseline arm loads it too. The CI workflow starts from a clean Claude Code install.
 
 ```text
 node bench/run.js --trials 3 --model sonnet --budget 3
@@ -51,4 +51,7 @@ In GitHub Actions, run the manual **bench** workflow. It needs the `ANTHROPIC_AP
 
 - Three small tasks are a smoke-sized sample, not a statistically strong result. Use several trials and add tasks in `bench/tasks/`.
 - Model output varies between runs; compare means across trials, not single runs.
-- Claude runs with `bypassPermissions` in a temp directory outside this checkout and is never told where the hidden tests are.
+- Claude runs with `bypassPermissions` in a temp directory. The Kodforge arm loads a staged copy of the plugin without `bench/`, `test/`, `examples/` or `docs/`, so hidden tests and reference solutions are not reachable through the plugin directory.
+- Visible and hidden test commands run without `ANTHROPIC_*`, AWS, GitHub or Actions tokens in their environment.
+- Hidden-test pass measures behaviour only; `visiblePassed` in each row records whether the run's own `npm test` passed.
+- Results from different models are reported on separate rows.

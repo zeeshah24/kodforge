@@ -41,7 +41,7 @@ function parseArgs(argv) {
 function run(cmd, args, cwd, timeoutMs, env) {
   const started = Date.now();
   const result = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, ...env } });
+    env: env || process.env });
   return { status: result.status, stdout: result.stdout || '', stderr: result.stderr || '',
     error: result.error?.message, ms: Date.now() - started };
 }
@@ -52,10 +52,23 @@ function git(cwd, ...args) {
   return result.stdout.trim();
 }
 
+// Commands that execute Claude-written code never see API keys or tokens.
+const secretEnv = /^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH|AWS_|GITHUB_TOKEN$|GH_TOKEN$|ACTIONS_)/i;
+const scrubbedEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !secretEnv.test(key)));
+
 function shell(command, cwd, timeoutMs) {
   return process.platform === 'win32'
-    ? run('cmd.exe', ['/d', '/s', '/c', command], cwd, timeoutMs)
-    : run('sh', ['-c', command], cwd, timeoutMs);
+    ? run('cmd.exe', ['/d', '/s', '/c', command], cwd, timeoutMs, scrubbedEnv())
+    : run('sh', ['-c', command], cwd, timeoutMs, scrubbedEnv());
+}
+
+// Claude gets a copy of the plugin without bench tasks, hidden tests or reference solutions.
+const pluginExcludes = new Set(['.git', 'bench', 'bench-results', 'test', 'examples', 'docs', 'node_modules']);
+function stagePlugin() {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-bench-plugin-')));
+  fs.cpSync(pluginRoot, dir, { recursive: true,
+    filter: src => !pluginExcludes.has(path.relative(pluginRoot, src).split(path.sep)[0]) });
+  return dir;
 }
 
 const tail = text => text.length > 2000 ? text.slice(-2000) : text;
@@ -73,11 +86,11 @@ function claudeCommand(claude) {
   return /\.[cm]?js$/.test(claude) ? [process.execPath, [claude]] : [claude, []];
 }
 
-function session(options, dir, prompt, plugin) {
+function session(options, dir, prompt, pluginDir) {
   const [cmd, pre] = claudeCommand(options.claude);
   const args = [...pre, '-p', prompt, '--permission-mode', 'bypassPermissions', '--model', options.model,
     '--max-budget-usd', String(options.budget), '--no-session-persistence', '--output-format', 'json'];
-  if (plugin) args.push('--plugin-dir', pluginRoot);
+  if (pluginDir) args.push('--plugin-dir', pluginDir);
   const result = run(cmd, args, dir, options.timeoutMin * 60000);
   let output = null;
   try { output = JSON.parse(result.stdout.trim().split(/\r?\n/).at(-1)); } catch {}
@@ -110,7 +123,7 @@ function kodforgeRun(options, task, dir) {
   let approvals = 0;
   for (let i = 0; i < options.sessions; i++) {
     const before = readState(dir)?.phase || null;
-    sessions.push(session(options, dir, invocation + '\n\n' + (i === 0 ? unattended : resume), true));
+    sessions.push(session(options, dir, invocation + '\n\n' + (i === 0 ? unattended : resume), options.pluginDir));
     const state = readState(dir);
     if (!state || state.phase === 'reported') break;
     if (approvePlan(dir)) { approvals++; continue; }
@@ -121,7 +134,7 @@ function kodforgeRun(options, task, dir) {
 
 function baselineRun(options, task, dir) {
   const prompt = 'Implement the requirements in ' + task.requirements + '. Add or update tests as needed and make sure the test suite passes. Work without asking questions.';
-  return { sessions: [session(options, dir, prompt, false)], approvals: 0 };
+  return { sessions: [session(options, dir, prompt, null)], approvals: 0 };
 }
 
 function testFilesAt(dir, base, config) {
@@ -158,6 +171,12 @@ function accept(task, taskDir, dir) {
 
 function benchmark(options) {
   fs.mkdirSync(path.dirname(options.out), { recursive: true });
+  const pluginDir = options.arms.includes('kodforge') ? stagePlugin() : null;
+  try { return benchmarkWith({ ...options, pluginDir }); }
+  finally { if (pluginDir) fs.rmSync(pluginDir, { recursive: true, force: true }); }
+}
+
+function benchmarkWith(options) {
   const rows = [];
   for (const id of options.tasks) {
     const taskDir = path.join(tasksDir, id);
@@ -199,4 +218,4 @@ if (require.main === module) {
   catch (error) { console.error(error.message); process.exitCode = 2; }
 }
 
-module.exports = { parseArgs, benchmark, cheating, accept, prepare, approvePlan };
+module.exports = { parseArgs, benchmark, cheating, accept, prepare, approvePlan, stagePlugin, scrubbedEnv };

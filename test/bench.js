@@ -63,7 +63,7 @@ test('benchmark rows record pass, cost and tampering; report totals them', () =>
   const rows = fs.readFileSync(out, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.equal(rows.length, 2);
   const table = report(rows);
-  assert.match(table, /\| cart-discount \| baseline \| 2 \| 50% \| 0\.25 \| [\d.]+ \| 1 \| 100% \|/);
+  assert.match(table, /\| cart-discount \| baseline \| sonnet \| 2 \| 50% \| 0\.25 \| [\d.]+ \| 1 \| 100% \|/);
   assert.match(table, /\*\*All tasks\*\*/);
 });
 
@@ -88,4 +88,18 @@ test('harness approval is recorded as a plan approval for the current plan', () 
   fs.writeFileSync(path.join(dir, 'docs', 'plans', core.slug(state.feature) + '.md'), '# Changed plan\n');
   assert.equal(hasPlanApproval(core.readActivity(dir), startedAt, core.approvalHashes(dir, current)), false);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the staged plugin has no bench answers and scoring commands see no API keys', () => {
+  const { stagePlugin, scrubbedEnv } = require('../bench/run');
+  const dir = stagePlugin();
+  try {
+    assert.ok(fs.existsSync(path.join(dir, '.claude-plugin', 'plugin.json')));
+    assert.ok(fs.existsSync(path.join(dir, 'scripts', 'phase.js')));
+    assert.equal(fs.existsSync(path.join(dir, 'bench')), false);
+    assert.equal(fs.existsSync(path.join(dir, 'test')), false);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  process.env.ANTHROPIC_API_KEY = 'secret';
+  try { assert.equal(Object.hasOwn(scrubbedEnv(), 'ANTHROPIC_API_KEY'), false); }
+  finally { delete process.env.ANTHROPIC_API_KEY; }
 });
