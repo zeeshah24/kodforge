@@ -288,7 +288,7 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   refused(r.phase('set', 'approved'), /filled ## Consumers/);
   r.plan();
   r.approve();
-  refused(r.phase('set', 'approved'), /Configure a test/);
+  refused(r.phase('set', 'approved'), /PHASE commands set test/);
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
   refused(r.phase('set', 'approved'), /baseline for test/);
   okay(r.check('--baseline'));
@@ -494,7 +494,7 @@ test('green-field scaffold rejects missing or failing test baselines, missing co
   otherCommand.advance('commands', 'set', 'test', 'node check-fixture.js');
   otherCommand.advance('commands', 'set', 'lint', 'node check-fixture.js');
   okay(otherCommand.check('test', '--baseline'));
-  refused(otherCommand.phase('set', 'tests'), /Record a baseline for lint/);
+  refused(otherCommand.phase('set', 'tests'), /Run CHECK --baseline to record a baseline for lint/);
 
   const oversized = emptyRepo();
   greenfieldScaffold(oversized);
@@ -502,7 +502,7 @@ test('green-field scaffold rejects missing or failing test baselines, missing co
   put(oversized.cwd, 'check-fixture.js', '');
   oversized.advance('commands', 'set', 'test', 'node check-fixture.js');
   okay(oversized.check('--baseline'));
-  refused(oversized.phase('set', 'tests'), /Scaffold allows at most 40 production lines \(now 41\); move feature code to implement/);
+  refused(oversized.phase('set', 'tests'), /Scaffold allows at most 40 production lines \(now 41\); keep scaffold code minimal and move feature changes to implement/);
 });
 
 test('run-tests refuses baselines outside green-field scaffold', () => {
@@ -892,7 +892,9 @@ test('final rejects stale verifier, new registry entry and unplanned deletion', 
 test('phase-exit snapshot detects shell source writes in tests and test edits in implement', () => {
   const r = repo();
   r.toTests(); put(r.cwd, 'app.js', 'module.exports = "shell write";\n');
-  refused(r.phase('set', 'implement'), /Forbidden phase-exit changes in tests: app.js/);
+  const refusal = r.phase('set', 'implement');
+  refused(refusal, /Forbidden phase-exit changes in tests: app.js/);
+  assert.match(refusal.stderr, /add a glob to ignoreUntracked in kodforge\.config\.json/);
   const other = repo();
   other.toImplement(); put(other.cwd, 'tests/red.spec.js', '// changed while frozen');
   refused(other.phase('set', 'run'), /Forbidden phase-exit changes in implement: tests\/red.spec.js/);
@@ -978,7 +980,7 @@ test('force needs recent answer and records the problem/reason', () => {
   const state = r.advance('set', 'approved', '--force', 'developer exception');
   assert.equal(state.overrides[0].askedDeveloper, true);
   assert.equal(state.overrides[0].reason, 'developer exception');
-  assert.match(state.overrides[0].problem, /Configure a test/);
+  assert.match(state.overrides[0].problem, /PHASE commands set test/);
 });
 
 test('reopen restricts phase and target, versions report and archives finished runs', () => {
@@ -1048,7 +1050,7 @@ test('bugfix track requires a baseline before tests', () => {
   const r = repo();
   r.init('--bugfix');
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
-  refused(r.phase('set', 'tests'), /Record a baseline for test/);
+  refused(r.phase('set', 'tests'), /Run CHECK --baseline to record a baseline for test/);
 });
 
 test('bugfix verification requires code review after entering review', () => {
@@ -1184,15 +1186,36 @@ test('active workflow protects root config edits while non-workflow edits remain
   const edit = r.hook('plan-gate', 'Write', { file_path: 'kodforge.config.json' });
   denied(edit);
   assert.match(JSON.parse(edit).hookSpecificOutput.permissionDecisionReason,
-    /ask the developer to change kodforge\.config\.json outside Claude/);
+    /kodforge\.config\.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue\./);
   const bash = r.hook('plan-gate', 'Bash', { command: 'echo {} > kodforge.config.json' });
   denied(bash);
   assert.match(JSON.parse(bash).hookSpecificOutput.permissionDecisionReason,
-    /ask the developer to change kodforge\.config\.json outside Claude/);
+    /kodforge\.config\.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue\./);
 
   const outside = repo();
   allowed(outside.hook('plan-gate', 'Write', { file_path: 'kodforge.config.json' }));
   allowed(outside.hook('plan-gate', 'Bash', { command: 'echo {} > kodforge.config.json' }));
+});
+
+test('plan-gate edit refusals name the file kind and next step', () => {
+  const production = repo();
+  production.toTests();
+  const productionReason = JSON.parse(production.hook('plan-gate', 'Edit', { file_path: 'app.js' }))
+    .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
+  assert.equal(productionReason, 'tests cannot write app.js (production code). It becomes writable in implement; finish tests and run PHASE set implement.');
+
+  const test = repo();
+  test.toImplement();
+  const testReason = JSON.parse(test.hook('plan-gate', 'Edit', { file_path: 'tests/red.spec.js' }))
+    .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
+  assert.equal(testReason, 'implement cannot write tests/red.spec.js (test file). Tests are frozen after the tests phase; if the test is wrong, return to tests with PHASE set tests and record a new failing run.');
+
+  const docs = repo();
+  docs.init(); docs.enterPlan(); docs.plan();
+  const docsReason = JSON.parse(docs.hook('plan-gate', 'Edit', { file_path: 'README.md' }))
+    .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
+  assert.equal(docsReason, 'plan cannot write README.md (docs). It becomes writable in scaffold; finish plan and run PHASE set scaffold.');
+  assert.equal(core.nextAllowedPhase('plan', 'README.md', core.loadConfig(docs.cwd)), 'scaffold');
 });
 
 test('review model uses sonnet for small diffs and opus for large or security changes', () => {

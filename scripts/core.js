@@ -49,6 +49,10 @@ function phaseAllows(phase, rel, extra = {}) {
   if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);
   return false;
 }
+function nextAllowedPhase(phase, rel, config = defaults) {
+  const index = lib.PHASES.indexOf(phase);
+  return lib.PHASES.slice(index + 1).find(next => phaseAllows(next, rel, { config })) || null;
+}
 function snapshot(root, config = loadConfig(root)) {
   const status = git(root, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
   if (status === null) throw new Error('Could not read Git status.');
@@ -70,6 +74,18 @@ const saveSnapshot = (root, value, config = loadConfig(root)) =>
   lib.writeJson(workflow(root, 'snapshot.json'), value || snapshot(root, config));
 const loadSnapshot = root => JSON.parse(fs.readFileSync(workflow(root, 'snapshot.json'), 'utf8'));
 const changedBetween = (before, after) => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => before[key] !== after[key]).sort();
+function phaseExitPaths(root, state, config, before, after) {
+  const committedInFinal = state.phase === 'final' && state.finalHead !== git(root, ['rev-parse', 'HEAD'])?.trim();
+  return changedBetween(before, after).filter(rel => {
+    if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)$/i.test(rel)) return false;
+    if (rel === 'kodforge.config.json') return false;
+    if (committedInFinal && !Object.hasOwn(after, rel)) {
+      const blob = git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
+      if (before[rel] === (blob || 'DELETED')) return false;
+    }
+    return !phaseAllows(state.phase, rel, { config });
+  });
+}
 const codeFingerprint = (root, config = loadConfig(root)) => createHash('sha1').update(JSON.stringify(Object.entries(snapshot(root, config))
   .filter(([rel]) => !isDocs(rel) && !isWorkflow(rel) && !/^\.claude\//i.test(rel)).sort())).digest('hex');
 function scopeFiles(root, base, config = loadConfig(root)) {
@@ -218,10 +234,12 @@ function lockfileViolations(root, re, approved, config = loadConfig(root)) {
       const before = lockEntries(git(root, ['show', 'HEAD:' + rel]) || '{}');
       for (const [key, entry] of Object.entries(lockEntries(fs.readFileSync(path.join(root, rel), 'utf8')))) {
         if (!entry.resolved || (before[key]?.resolved === entry.resolved && before[key]?.version === entry.version)) continue;
-        if (!registryMatches(entry.resolved, re) && !packageApproved(entry.name, approved)) problems.push(rel + ': ' + entry.name + ' resolved outside the allowed registry');
+        if (!registryMatches(entry.resolved, re) && !packageApproved(entry.name, approved)) {
+          problems.push(rel + ': ' + entry.name + ' resolved outside the allowed registry; use an approved registry or ask the developer to update dependencyPolicy.');
+        }
       }
     } catch {
-      problems.push(rel + ': could not read npm lockfile');
+      problems.push(rel + ': could not read npm lockfile; restore a valid lockfile and rerun CHECK.');
     }
   }
   return problems;
@@ -390,7 +408,7 @@ function testHarness(root, state, config = defaults) {
 }
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
-  isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
+  isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
   diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementIds, askedSince,
   failureLine, failureSignature, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,

@@ -122,6 +122,7 @@ The bundled `kodforge.config.json` provides defaults. A file of that name in the
 | Gate | Evidence |
 | --- | --- |
 | Every forward transition | Git snapshot catches phase-forbidden path changes; direct edit hooks guard writable paths and protect workflow state/logs. |
+| Edit and phase-exit refusals | Denials explain the blocked path and give the next writable phase or a concrete repair step. |
 | Plan → approved | Developer's recorded approval, filled Consumers section, configured test command and baseline for every configured command. |
 | After approval | Plan and requirements are frozen (copies in `.kodforge/approved/`); changes need a return to plan and new approval. |
 | Green-field plan → approved | Developer approval and a filled Stack and structure section; Consumers, test command and baselines are skipped. |
