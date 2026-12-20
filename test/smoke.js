@@ -677,6 +677,17 @@ test('test harness includes command files only when tracked', () => {
   assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
 });
 
+test('ignoreUntracked does not filter test harness paths or command runners', () => {
+  const r = repo();
+  put(r.cwd, 'build/.mocharc.json', '{}\n');
+  put(r.cwd, 'build/run-tests.mjs', 'console.log("test");\n');
+  const config = core.loadConfig(r.cwd);
+  const configFiles = core.testHarness(r.cwd, { commands: { test: 'node check-fixture.js' } }, config);
+  const commandFiles = core.testHarness(r.cwd, { commands: { test: 'node build/run-tests.mjs' } }, config);
+  assert.ok(Object.hasOwn(configFiles, 'build/.mocharc.json'));
+  assert.ok(Object.hasOwn(commandFiles, 'build/run-tests.mjs'));
+});
+
 test('test harness freezes files referenced by retained package scripts', () => {
   const root = repo();
   put(root.cwd, 'package.json', JSON.stringify({ scripts: { test: 'node scripts/run-tests.js' } }) + '\n');
@@ -885,6 +896,43 @@ test('phase-exit snapshot detects shell source writes in tests and test edits in
   const other = repo();
   other.toImplement(); put(other.cwd, 'tests/red.spec.js', '// changed while frozen');
   refused(other.phase('set', 'run'), /Forbidden phase-exit changes in implement: tests\/red.spec.js/);
+});
+
+test('generated untracked coverage does not block the tests phase exit', () => {
+  const r = repo();
+  r.toTests();
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  put(r.cwd, 'coverage/lcov.info', 'coverage\n');
+  assert.ok(!core.scopeFiles(r.cwd, 'HEAD').some(item => item.path === 'coverage/lcov.info'));
+  r.advance('set', 'implement');
+});
+
+test('untracked source and modified tracked build output still block tests phase exit', () => {
+  const untracked = repo();
+  untracked.toTests();
+  put(untracked.cwd, 'tests/red.spec.js', '// red');
+  refused(untracked.check('test'), /AssertionError/);
+  put(untracked.cwd, 'src/new.js', 'module.exports = 1;\n');
+  refused(untracked.phase('set', 'implement'), /Forbidden phase-exit changes in tests: src\/new.js/);
+
+  const tracked = repo();
+  put(tracked.cwd, 'dist/app.js', 'old\n');
+  tracked.git('add', 'dist/app.js');
+  tracked.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track generated output');
+  tracked.toTests();
+  put(tracked.cwd, 'tests/red.spec.js', '// red');
+  refused(tracked.check('test'), /AssertionError/);
+  put(tracked.cwd, 'dist/app.js', 'new\n');
+  assert.ok(core.scopeFiles(tracked.cwd, 'HEAD').some(item => item.path === 'dist/app.js'));
+  refused(tracked.phase('set', 'implement'), /Forbidden phase-exit changes in tests: dist\/app.js/);
+});
+
+test('code fingerprint is stable when only generated coverage changes', () => {
+  const r = repo();
+  const before = core.codeFingerprint(r.cwd);
+  put(r.cwd, 'coverage/lcov.info', 'coverage\n');
+  assert.equal(core.codeFingerprint(r.cwd), before);
 });
 
 test('explicit skips require next optional phase, analyst evidence; always mode refuses refactor skip', () => {

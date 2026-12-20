@@ -35,7 +35,7 @@ function skipReason(ctx, phase) {
 }
 
 function save(ctx, snapshot = true) {
-  if (snapshot) c.saveSnapshot(ctx.root);
+  if (snapshot) c.saveSnapshot(ctx.root, undefined, ctx.config);
   c.writeState(ctx.root, ctx.state);
 }
 
@@ -80,7 +80,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs.');
   if (to < from) {
     const before = c.loadSnapshot(root);
-    const after = c.snapshot(root);
+    const after = c.snapshot(root, ctx.config);
     for (const rel of c.changedBetween(before, after)) {
       if (!c.phaseAllows(state.phase, rel, { config: ctx.config })) continue;
       if (Object.hasOwn(after, rel)) before[rel] = after[rel];

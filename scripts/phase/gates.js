@@ -33,22 +33,22 @@ function context(root, state) {
     return 'Budget of $' + budget.maxUsd + ' reached ($' + budget.spentUsd.toFixed(2) +
       ' estimated). Ask the developer to raise budget.maxUsd in kodforge.config.json outside Claude, or use --force with their answer.';
   }
-  const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base),
-    productionLines: c.diffLines(root, state.base), refactorMaySkip: !!refactorSkip() });
+  const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base, config),
+    productionLines: c.diffLines(root, state.base, config), refactorMaySkip: !!refactorSkip() });
   const lightReopen = () => state.reopens?.at(-1)?.light;
   function refactorSkip() {
     if (governance.refactor === 'off') return 'refactor mode off';
     if (governance.refactor === 'always') return '';
-    if (c.diffLines(root, state.base) < governance.skipRefactorBelowLines) return 'production change below refactor threshold';
+    if (c.diffLines(root, state.base, config) < governance.skipRefactorBelowLines) return 'production change below refactor threshold';
     return '';
   }
   function security() {
-    const touched = c.scopeFiles(root, state.base).map(item => item.path).filter(rel => c.matchesAny(rel, governance.securityPaths));
+    const touched = c.scopeFiles(root, state.base, config).map(item => item.path).filter(rel => c.matchesAny(rel, governance.securityPaths));
     return { mode: governance.securityReview, required: governance.securityReview !== 'risk-based' || touched.length > 0, touched };
   }
   function bugfixProblem() {
     if (state.track !== 'bugfix') return '';
-    const lines = c.diffLines(root, state.base);
+    const lines = c.diffLines(root, state.base, config);
     const touched = security().touched;
     if (lines <= governance.bugfixMaxLines && !touched.length) return '';
     return 'Bugfix track allows at most ' + governance.bugfixMaxLines +
@@ -57,7 +57,7 @@ function context(root, state) {
       '). Run PHASE track standard to continue with plan approval.';
   }
   function reviewModel() {
-    return c.diffLines(root, state.base) < governance.smallChangeLines && !security().touched.length
+    return c.diffLines(root, state.base, config) < governance.smallChangeLines && !security().touched.length
       ? config.models.reviewSmall : config.models.review;
   }
   const activity = () => c.readActivity(root);
@@ -89,7 +89,7 @@ function context(root, state) {
       : 'Record a failing test run in tests before implementation.';
   }
   const locks = () => config.dependencyPolicy.enabled ? c.lockfileViolations(root,
-    new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm) : [];
+    new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm, config) : [];
   const plan = () => fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
   const section = (doc, name) => {
     const lines = doc.split(/\r?\n/);
@@ -100,7 +100,7 @@ function context(root, state) {
   };
   function writeProblem() {
     const before = c.loadSnapshot(root);
-    const after = c.snapshot(root);
+    const after = c.snapshot(root, config);
     const committedInFinal = state.phase === 'final' && state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
     const paths = c.changedBetween(before, after).filter(rel => {
       if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)$/i.test(rel)) return false;
@@ -164,7 +164,7 @@ function context(root, state) {
       for (const name of Object.keys(state.commands)) {
         if (name !== 'test' && !state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
       }
-      const lines = c.diffLines(root, state.base);
+      const lines = c.diffLines(root, state.base, config);
       const firstScaffold = !state.history.some(entry => entry.phase === 'tests');
       if (firstScaffold && lines > governance.scaffoldMaxLines) {
         problems.push('Scaffold allows at most ' + governance.scaffoldMaxLines +
@@ -200,7 +200,7 @@ function context(root, state) {
     if (['docs', 'final'].includes(target) && enforced && state.track !== 'bugfix') {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
-      else if (verifier.fingerprint !== c.codeFingerprint(root)) problems.push('Code changed after requirements-verifier; rerun it.');
+      else if (verifier.fingerprint !== c.codeFingerprint(root, config)) problems.push('Code changed after requirements-verifier; rerun it.');
       else if (verifier.verificationError || !verifier.verification) {
         const reason = verifier.verificationError || 'missing block';
         problems.push('requirements-verifier answer has no valid kodforge-verification block (' + reason + '); rerun it.');
@@ -226,7 +226,7 @@ function context(root, state) {
         if (problem && !problems.some(text => text.startsWith(name + ':'))) problems.push(problem + ' since docs.');
       }
       const deletions = section(plan(), 'Deletions');
-      for (const item of c.scopeFiles(root, state.base)) {
+      for (const item of c.scopeFiles(root, state.base, config)) {
         if (item.status === 'D' && state.track === 'bugfix') {
           problems.push('bugfix track cannot delete files; run PHASE track standard');
         } else if (item.status === 'D' && !deletions.split(/\r?\n/).some(line =>
