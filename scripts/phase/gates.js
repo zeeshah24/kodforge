@@ -103,7 +103,7 @@ function context(root, state) {
     const after = c.snapshot(root, config);
     const paths = c.phaseExitPaths(root, state, config, before, after);
     return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ') +
-      '. Revert them (git checkout -- <path>, or delete untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).'] : [];
+      '. Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).'] : [];
   }
   const currentPlanApproval = () => planApproval(activity(), phaseStart());
   const approvals = () => hasPlanApproval(activity(), phaseStart(), c.approvalHashes(root, state));
@@ -234,7 +234,7 @@ function context(root, state) {
             line.split(/[`|]/).some(cell => cell.trim().replace(/^[-*]\s+/, '') === item.path)
             || line.trim().replace(/^[-*]\s+/, '').startsWith(item.path + ':'))) {
           problems.push('Unplanned deletion: ' + item.path +
-            '. Restore it with git checkout -- ' + item.path + ', or return to plan (PHASE set plan) and get approval for it under ## Deletions.');
+            '. Undo only that deletion after checking git diff ' + item.path + ', or return to plan (PHASE set plan) and get approval for it under ## Deletions.');
         }
       }
     }

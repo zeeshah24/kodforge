@@ -894,6 +894,7 @@ test('phase-exit snapshot detects shell source writes in tests and test edits in
   r.toTests(); put(r.cwd, 'app.js', 'module.exports = "shell write";\n');
   const refusal = r.phase('set', 'implement');
   refused(refusal, /Forbidden phase-exit changes in tests: app.js/);
+  assert.match(refusal.stderr, /Undo only those changes \(check git diff <path>; delete new untracked files\)/);
   assert.match(refusal.stderr, /add a glob to ignoreUntracked in kodforge\.config\.json/);
   const other = repo();
   other.toImplement(); put(other.cwd, 'tests/red.spec.js', '// changed while frozen');
@@ -1494,7 +1495,7 @@ test('instant warnings report each newly forbidden path once', () => {
   put(r.cwd, 'src/x.js', 'module.exports = true;\n');
   const warning = r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done');
   const context = 'kodforge: tests does not allow changes to src/x.js; this will block the next PHASE set. ' +
-    'Revert them (git checkout -- <path>, or delete untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
+    'Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
   assert.deepEqual(JSON.parse(warning), { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/warnings.json'), 'utf8')),
     { phase: 'tests', paths: ['src/x.js'] });

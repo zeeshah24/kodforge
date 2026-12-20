@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const c = require('./core');
 const { hook } = require('./shell');
-const fix = 'Revert them (git checkout -- <path>, or delete untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
+const fix = 'Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
 
 function warn(root, state) {
   try {
