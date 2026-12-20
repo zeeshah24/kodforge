@@ -517,6 +517,18 @@ test('test harness includes npm lifecycle scripts for command-token scripts', ()
   assert.notEqual(core.testHarness(r.cwd, state)['package.json'], before['package.json']);
 });
 
+test('test harness ignores files named only by non-test commands', () => {
+  const r = repo();
+  put(r.cwd, 'src/index.ts', 'export const answer = 1;\n');
+  r.git('add', 'src/index.ts');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'lint target');
+  const state = { commands: { lint: 'eslint src/index.ts', test: 'node --test' } };
+  const before = core.testHarness(r.cwd, state);
+  assert.equal(Object.hasOwn(before, 'src/index.ts'), false);
+  put(r.cwd, 'src/index.ts', 'export const answer = 2;\n');
+  assert.deepEqual(core.testHarness(r.cwd, state), before);
+});
+
 test('test harness includes command files only when tracked', () => {
   const r = repo();
   put(r.cwd, 'report.json', '{"generated":true}\n');

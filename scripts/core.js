@@ -248,8 +248,10 @@ function addedSkipMarkers(root, base, config = defaults) {
   return hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 }
 function testHarness(root, state, config = defaults) {
-  const tokens = Object.values(state.commands || {}).flatMap(command => String(command).split(/\s+/)
+  const commandTokens = Object.values(state.commands || {}).flatMap(command => String(command).split(/\s+/)
     .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean));
+  const testTokens = String(state.commands?.test || '').split(/\s+/)
+    .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean);
   const files = new Set();
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
   const tracked = git(root, ['ls-files', '-c', '-z']);
@@ -263,7 +265,7 @@ function testHarness(root, state, config = defaults) {
   for (const rel of listedFiles) {
     if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
   }
-  for (const token of tokens) {
+  for (const token of testTokens) {
     if (token.split(/[\\/]+/).includes('..')) continue;
     const absolute = path.resolve(root, token);
     const rel = path.relative(root, absolute);
@@ -273,7 +275,7 @@ function testHarness(root, state, config = defaults) {
     if (!isWorkflow(relative) && (trackedFiles.has(relative) ||
         listedFiles.has(relative) && (!extension || commandRunnerExtensions.has(extension)))) files.add(relative);
   }
-  const commandKeys = new Set(tokens);
+  const commandKeys = new Set(commandTokens);
   const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);
   const hashContent = (rel, data) => {
     const name = rel.split('/').at(-1);
