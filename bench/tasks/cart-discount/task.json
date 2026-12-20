@@ -1,0 +1,8 @@
+{
+  "title": "Brownfield feature: cart discount codes",
+  "repo": "examples/brownfield-cart",
+  "requirements": "docs/requirements/discount.md",
+  "kodforgeFlags": "",
+  "visible": "npm test",
+  "accept": "node --test .bench-hidden/acceptance.test.js"
+}

@@ -51,6 +51,7 @@ See [`examples/`](examples/README.md) for a dependency-free brownfield cart proj
 - [Measurable DX](docs/metrics.md)
 - [Enterprise rollout](docs/enterprise.md)
 - [Troubleshooting](docs/troubleshooting.md)
+- [Benchmark](docs/benchmark.md)
 
 ## Contributing
 

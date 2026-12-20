@@ -38,6 +38,7 @@ jobs:
           git config --global user.email ci@example.com
           git config --global core.autocrlf false
       - run: node test/smoke.js
+      - run: node test/bench.js
 
   lint:
     runs-on: ubuntu-latest

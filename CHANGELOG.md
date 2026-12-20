@@ -4,6 +4,10 @@ Notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Added
+
+- Benchmark harness (`bench/`): runs tasks with and without Kodforge, then scores them with hidden acceptance tests and records pass rate, cost, time and test tampering. Manual `bench` workflow.
+
 ### Security
 
 - Red-test gates require new failure lines; newly added skip/only markers and post-freeze test setup changes are refused.

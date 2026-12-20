@@ -1,0 +1,8 @@
+{
+  "title": "Green-field library: slugify",
+  "repo": "bench/tasks/slugify/repo",
+  "requirements": "docs/requirements/slugify.md",
+  "kodforgeFlags": "--greenfield",
+  "visible": "npm test",
+  "accept": "node --test .bench-hidden/acceptance.test.js"
+}
