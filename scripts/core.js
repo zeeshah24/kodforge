@@ -136,7 +136,7 @@ function requirementIds(root) {
   const file = workflow(root, 'requirements.md');
   if (!fs.existsSync(file)) return [];
   const ids = [...fs.readFileSync(file, 'utf8')
-    .matchAll(/^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|\|\s*)?(?:\*\*|__)?(R\d+)\b/gim)]
+    .matchAll(/^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|#{1,6}\s+|\|\s*)?(?:\*\*|__|`)?(R\d+)\b/gim)]
     .map(([, id]) => id.toUpperCase());
   return [...new Set(ids)].sort();
 }
