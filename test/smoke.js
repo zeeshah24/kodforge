@@ -522,6 +522,42 @@ test('test harness includes command files only when tracked', () => {
   assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
 });
 
+test('test harness freezes untracked runner files and remains stable when staged', () => {
+  const runnerToImplement = () => {
+    const r = repo();
+    put(r.cwd, 'scripts/run-tests.mjs', [
+      "import { existsSync, readFileSync } from 'node:fs';",
+      "if (existsSync('tests/red.spec.js') && !readFileSync('app.js', 'utf8').includes('module.exports = true')) {",
+      "  console.error('AssertionError: new behavior');",
+      '  process.exitCode = 1;',
+      '}'
+    ].join('\n'));
+    r.init();
+    r.advance('commands', 'set', 'test', 'node scripts/run-tests.mjs');
+    r.advance('commands', 'set', 'lint', 'node check-fixture.js lint');
+    okay(r.check('--baseline'));
+    r.enterPlan(); r.approve(); r.advance('set', 'approved'); r.advance('set', 'tests');
+    put(r.cwd, 'tests/red.spec.js', '// red');
+    refused(r.check('test'), /AssertionError/);
+    r.advance('set', 'implement');
+    return r;
+  };
+
+  const edited = runnerToImplement();
+  put(edited.cwd, 'scripts/run-tests.mjs',
+    fs.readFileSync(path.join(edited.cwd, 'scripts/run-tests.mjs'), 'utf8') + '\n// changed\n');
+  refused(edited.phase('set', 'run'), /Test setup changed after tests were frozen: scripts\/run-tests\.mjs/);
+
+  const staged = runnerToImplement();
+  const state = { commands: { test: 'node scripts/run-tests.mjs', lint: 'node check-fixture.js lint' } };
+  const before = core.testHarness(staged.cwd, state);
+  staged.git('add', 'scripts/run-tests.mjs');
+  assert.deepEqual(core.testHarness(staged.cwd, state), before);
+  put(staged.cwd, 'app.js', 'module.exports = true;\n');
+  okay(staged.check('test'));
+  assert.equal(staged.advance('set', 'run').phase, 'run');
+});
+
 test('test setup files are editable in tests but not plan', () => {
   const tests = repo();
   tests.toTests();

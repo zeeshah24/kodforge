@@ -254,8 +254,13 @@ function testHarness(root, state, config = defaults) {
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
   const tracked = git(root, ['ls-files', '-c', '-z']);
   if (listed === null || tracked === null) throw new Error('Could not list test harness files.');
+  const listedFiles = new Set(listed.split('\0').filter(Boolean));
   const trackedFiles = new Set(tracked.split('\0').filter(Boolean));
-  for (const rel of listed.split('\0').filter(Boolean)) {
+  const commandRunnerExtensions = new Set([
+    '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.sh', '.bash', '.zsh', '.ps1',
+    '.psm1', '.cmd', '.bat', '.py', '.rb', '.pl', '.php'
+  ]);
+  for (const rel of listedFiles) {
     if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
   }
   for (const token of tokens) {
@@ -264,7 +269,9 @@ function testHarness(root, state, config = defaults) {
     const rel = path.relative(root, absolute);
     if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
     const relative = rel.split(path.sep).join('/');
-    if (!isWorkflow(relative) && trackedFiles.has(relative)) files.add(relative);
+    const extension = path.extname(relative).toLowerCase();
+    if (!isWorkflow(relative) && (trackedFiles.has(relative) ||
+        listedFiles.has(relative) && (!extension || commandRunnerExtensions.has(extension)))) files.add(relative);
   }
   const commandKeys = new Set(tokens);
   const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);
@@ -275,15 +282,15 @@ function testHarness(root, state, config = defaults) {
       try { pkg = JSON.parse(data.toString('utf8')); } catch { return data; }
       const selected = {};
       if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
-      if (Object.hasOwn(pkg, 'scripts')) {
-        const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
-        const commandScripts = [...commandKeys].filter(key => Object.hasOwn(scripts, key));
-        const relevantScripts = new Set([...commandScripts,
-          ...commandScripts.flatMap(key => ['pre' + key, 'post' + key])]);
-        selected.scripts = Object.fromEntries(Object.entries(scripts)
-          .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || relevantScripts.has(key))
-          .sort(([a], [b]) => a.localeCompare(b)));
-      }
+        if (Object.hasOwn(pkg, 'scripts')) {
+          const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
+          const commandScripts = [...commandKeys].filter(key => Object.hasOwn(scripts, key));
+          const relevantScripts = new Set([...commandScripts,
+            ...commandScripts.flatMap(key => ['pre' + key, 'post' + key])]);
+          selected.scripts = Object.fromEntries(Object.entries(scripts)
+            .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || relevantScripts.has(key))
+            .sort(([a], [b]) => a.localeCompare(b)));
+        }
         for (const key of scriptsKeys) if (Object.hasOwn(pkg, key)) selected[key] = pkg[key];
       }
       return JSON.stringify(selected);
