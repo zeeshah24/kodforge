@@ -204,7 +204,7 @@ function context(root, state) {
       else if (verifier.verificationError || !verifier.verification) {
         const reason = verifier.verificationError || 'missing block';
         problems.push('requirements-verifier answer has no valid kodforge-verification block (' + reason + '); rerun it.');
-      } else {
+      } else if (target === 'final') {
         const requirements = verifier.verification.requirements || {};
         for (const id of c.requirementIds(root)) {
           if (!Object.hasOwn(requirements, id)) {

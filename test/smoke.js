@@ -740,19 +740,22 @@ test('docs and final require verifier and current fingerprint; final requires al
   r.advance('set', 'final');
 });
 
-test('docs requires every requirement done and no unresolved verifier findings', () => {
+test('docs accepts a current verifier answer; final requires every requirement done', () => {
   const partial = verifierReady(verificationBlock({ R1: 'done', R2: 'partial' }));
   assert.deepEqual(core.requirementIds(partial.cwd), ['R1', 'R2']);
   assert.deepEqual(core.readActivity(partial.cwd).at(-1).verification,
     { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
-  refused(partial.phase('set', 'docs'), /R2 is partial per requirements-verifier/);
+  assert.equal(partial.advance('set', 'docs').phase, 'docs');
+  refused(partial.phase('set', 'final'), /R2 is partial per requirements-verifier/);
 
   const missing = verifierReady(verificationBlock({ R1: 'done' }));
-  refused(missing.phase('set', 'docs'), /R2 is missing from the requirements-verifier answer/);
+  assert.equal(missing.advance('set', 'docs').phase, 'docs');
+  refused(missing.phase('set', 'final'), /R2 is missing from the requirements-verifier answer/);
 
   const unresolvedText = 'x'.repeat(130);
   const unresolved = verifierReady(verificationBlock({ R1: 'done', R2: 'done' }, [unresolvedText]));
-  const unresolvedResult = unresolved.phase('set', 'docs');
+  assert.equal(unresolved.advance('set', 'docs').phase, 'docs');
+  const unresolvedResult = unresolved.phase('set', 'final');
   refused(unresolvedResult, /Unresolved per requirements-verifier: x{120}/);
   assert.doesNotMatch(unresolvedResult.stderr, /x{121}/);
 
