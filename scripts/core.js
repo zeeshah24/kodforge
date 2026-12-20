@@ -41,7 +41,8 @@ function phaseAllows(phase, rel, extra = {}) {
   if (isWorkflow(rel)) return true;
   if (phase === 'scaffold') return true;
   if (['explore', 'clarify', 'plan'].includes(phase)) return /^docs\/plans\//i.test(rel);
-  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel, config) || (extra.manifests && isManifest(rel));
+  if (['approved', 'tests'].includes(phase)) return /^docs\/plans\//i.test(rel) || isTestPath(rel, config)
+    || matchesAny(rel, config.testHarnessPaths || [], '') || (extra.manifests && isManifest(rel));
   if (['implement', 'refactor'].includes(phase)) return !isTestPath(rel, config);
   if (['run', 'review', 'verify'].includes(phase)) return true;
   if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);

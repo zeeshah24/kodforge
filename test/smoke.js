@@ -518,6 +518,17 @@ test('test harness includes command files only when tracked', () => {
   assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
 });
 
+test('test setup files are editable in tests but not plan', () => {
+  const tests = repo();
+  tests.toTests();
+  allowed(tests.hook('plan-gate', 'Edit', { file_path: 'package.json' }));
+
+  const plan = repo();
+  plan.init();
+  plan.enterPlan();
+  denied(plan.hook('plan-gate', 'Edit', { file_path: 'package.json' }));
+});
+
 test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {
   const r = repo({ governance: { refactor: 'always' } });
   r.toImplement(true);
