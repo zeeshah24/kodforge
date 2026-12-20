@@ -168,9 +168,14 @@ test('red requires a command failure with new failure lines', () => {
   for (const tail of ['/bin/sh: 1: foo: not found', 'bash: foo: command not found', 'zsh: command not found: foo']) {
     assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
   }
+  for (const tail of [
+    './run-tests.sh: line 3: jest: command not found',
+    './run-tests.sh: 3: jest: not found'
+  ]) assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
   assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
   assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError [ERR_ASSERTION]: not found'], tail: 'AssertionError [ERR_ASSERTION]: not found' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: user: not found'], tail: 'Error: user: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
   assert.equal(core.newFailureLines({ signature: ['one', 'two'] }), 2);
 });
