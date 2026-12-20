@@ -913,6 +913,12 @@ test('adding an ignoreUntracked glob mid-phase does not look like deleting an ex
   okay(r.phase('set', 'implement'));
 });
 
+test('default ignoreUntracked keeps bin source visible', () => {
+  const r = repo();
+  put(r.cwd, 'bin/cli.js', 'module.exports = true;\n');
+  assert.equal(Object.hasOwn(core.snapshot(r.cwd), 'bin/cli.js'), true);
+});
+
 test('generated untracked coverage does not block the tests phase exit', () => {
   const r = repo();
   r.toTests();

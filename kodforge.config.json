@@ -160,7 +160,6 @@
     "**/dist/**",
     "**/build/**",
     "**/target/**",
-    "**/bin/**",
     "**/obj/**",
     "**/.gradle/**",
     "**/TestResults/**"
