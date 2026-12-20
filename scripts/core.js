@@ -78,6 +78,9 @@ function phaseExitPaths(root, state, config, before, after) {
   const committedInFinal = state.phase === 'final' && state.finalHead !== git(root, ['rev-parse', 'HEAD'])?.trim();
   return changedBetween(before, after).filter(rel => {
     if (isWorkflow(rel) || rel === 'kodforge.config.json') return false;
+    if (!Object.hasOwn(after, rel) && fs.existsSync(path.join(root, rel)) &&
+        matchesAny(rel, config.ignoreUntracked || [], '') &&
+        git(root, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel]) === null) return false;
     if (committedInFinal && !Object.hasOwn(after, rel)) {
       const blob = git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
       if (before[rel] === (blob || 'DELETED')) return false;

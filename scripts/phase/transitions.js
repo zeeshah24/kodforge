@@ -86,6 +86,12 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
     const before = c.loadSnapshot(root);
     const after = c.snapshot(root, ctx.config);
     for (const rel of c.changedBetween(before, after)) {
+      if (!Object.hasOwn(after, rel) && fs.existsSync(path.join(root, rel)) &&
+          c.matchesAny(rel, ctx.config.ignoreUntracked || [], '') &&
+          c.git(root, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel]) === null) {
+        delete before[rel];
+        continue;
+      }
       if (!c.phaseAllows(state.phase, rel, { config: ctx.config })) continue;
       if (Object.hasOwn(after, rel)) before[rel] = after[rel];
       else delete before[rel];

@@ -901,6 +901,18 @@ test('phase-exit snapshot detects shell source writes in tests and test edits in
   refused(other.phase('set', 'run'), /Forbidden phase-exit changes in implement: tests\/red.spec.js/);
 });
 
+test('adding an ignoreUntracked glob mid-phase does not look like deleting an existing output', () => {
+  const r = repo();
+  put(r.cwd, 'out/x.txt', 'generated output\n');
+  r.toTests();
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  const config = JSON.parse(fs.readFileSync(path.join(r.cwd, 'kodforge.config.json'), 'utf8'));
+  config.ignoreUntracked = ['out/**'];
+  put(r.cwd, 'kodforge.config.json', JSON.stringify(config));
+  okay(r.phase('set', 'implement'));
+});
+
 test('generated untracked coverage does not block the tests phase exit', () => {
   const r = repo();
   r.toTests();
