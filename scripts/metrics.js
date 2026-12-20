@@ -123,13 +123,14 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
   const implementLoops = implementationRuns.slice(0, firstPassing < 0 ? undefined : firstPassing)
     .filter(run => run.exitCode !== 0).length;
   const scope = c.scopeFiles(root, state.base);
-  const requirementsPath = c.workflow(root, 'requirements.md');
-  const requirementsText = fs.existsSync(requirementsPath) ? fs.readFileSync(requirementsPath, 'utf8') : '';
-  const requirementIds = new Set((requirementsText.match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase()));
+  const requirementIds = c.requirementIds(root);
+  const requirementSet = new Set(requirementIds);
   const planText = fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
   const plannedIds = new Set((section(planText, 'Test plan').match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase()));
-  const withPlannedTests = [...plannedIds].filter(id => requirementIds.has(id)).length;
+  const withPlannedTests = [...plannedIds].filter(id => requirementSet.has(id)).length;
   const latestVerifier = c.readActivity(root).findLast(item => item.kind === 'agent' && item.name === 'requirements-verifier');
+  const verifiedDone = latestVerifier?.verification
+    ? requirementIds.filter(id => latestVerifier.verification.requirements?.[id] === 'done').length : null;
   // The developer-approved final commit empties the Git status that codeFingerprint hashes; entering final already required a current verifier.
   const committedInFinal = !!state.finalHead && ['final', 'reported'].includes(state.phase) &&
     state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
@@ -150,8 +151,9 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
     gates: { blocks: gates.length, overrides: (state.overrides || []).length,
       skips: Object.fromEntries((state.skips || []).map(item => [item.phase, item.reason])), reopens: (state.reopens || []).length },
     scope: { filesChanged: scope.length, productionLines: c.diffLines(root, state.base), securityPathsTouched },
-    requirements: { total: requirementIds.size, withPlannedTests,
-      coveragePct: requirementIds.size ? Math.round(100 * withPlannedTests / requirementIds.size) : null,
+    requirements: { total: requirementIds.length, withPlannedTests,
+      coveragePct: requirementIds.length ? Math.round(100 * withPlannedTests / requirementIds.length) : null,
+      verifiedDone,
       verifierCurrent: !!latestVerifier && (committedInFinal
         ? !(state.overrides || []).some(item => item.ts > latestVerifier.ts)
         : latestVerifier.fingerprint === c.codeFingerprint(root)) }
@@ -169,6 +171,7 @@ function currentMarkdown(metrics) {
     `| Implement loops | ${metrics.tests.implementLoops} |`,
     `| Gate blocks / overrides | ${metrics.gates.blocks} / ${metrics.gates.overrides} |`,
     `| Requirements coverage | ${fmt(metrics.requirements.coveragePct)}% |`,
+    `| Requirements verified done | ${metrics.requirements.verifiedDone == null ? 'n/a' : metrics.requirements.verifiedDone} |`,
     '', '## Time by phase', ''];
   for (const [phase, value] of Object.entries(metrics.time.byPhase)) output.push(`- ${phase}: ${fmt(value)} min`);
   if (!Object.keys(metrics.time.byPhase).length) output.push('- No phase timings recorded.');

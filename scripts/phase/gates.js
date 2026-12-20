@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
 const c = require('../core');
 const { estimateRun } = require('../cost');
 const { planPath } = require('./util');
@@ -107,10 +109,25 @@ function context(root, state) {
     return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ')] : [];
   }
   const approvals = () => hasPlanApproval(activity(), phaseStart());
+  function approvedPlanProblems(target) {
+    if (!state.approvedPlan || c.PHASES.indexOf(target) <= c.PHASES.indexOf('approved')) return [];
+    const requirementsRel = c.relative(root, c.workflow(root, 'requirements.md'));
+    const problems = [];
+    for (const [rel, expected] of Object.entries(state.approvedPlan.hashes || {})) {
+      const file = path.join(root, rel);
+      const actual = fs.existsSync(file) ? createHash('sha1').update(fs.readFileSync(file)).digest('hex') : 'MISSING';
+      if (actual === expected) continue;
+      const name = rel === requirementsRel ? 'requirements' : 'plan';
+      problems.push('Approved ' + name + ' changed after approval (' + rel +
+        '). Restore it from .kodforge/approved/, or return to plan (PHASE set plan) and get the developer\'s approval again.');
+    }
+    return problems;
+  }
   function problemFor(target) {
     const problems = [];
     const enforced = governance.enforceActivity !== false && !lightReopen();
     const sinceImplement = c.effectiveEnter(state, 'implement');
+    problems.push(...approvedPlanProblems(target));
     if (target === 'approved') {
       if (state.track === 'bugfix') {
         if (!state.commands.test) problems.push('Configure a test command.');
@@ -175,6 +192,23 @@ function context(root, state) {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
       else if (verifier.fingerprint !== c.codeFingerprint(root)) problems.push('Code changed after requirements-verifier; rerun it.');
+      else if (verifier.verificationError || !verifier.verification) {
+        const reason = verifier.verificationError || 'missing block';
+        problems.push('requirements-verifier answer has no valid kodforge-verification block (' + reason + '); rerun it.');
+      } else {
+        const requirements = verifier.verification.requirements || {};
+        for (const id of c.requirementIds(root)) {
+          if (!Object.hasOwn(requirements, id)) {
+            problems.push(id + ' is missing from the requirements-verifier answer; rerun it.');
+          } else if (requirements[id] !== 'done') {
+            problems.push(id + ' is ' + requirements[id] +
+              ' per requirements-verifier. Finish it and rerun the verifier, or return to plan to descope it with developer approval.');
+          }
+        }
+        for (const item of verifier.verification.unresolved || []) {
+          problems.push('Unresolved per requirements-verifier: ' + item.slice(0, 120));
+        }
+      }
     }
     if (['review', 'final'].includes(target)) problems.push(...locks());
     if (target === 'final') {

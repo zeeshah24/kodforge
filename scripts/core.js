@@ -34,7 +34,8 @@ const isWorkflow = rel => /^(?:\.kodforge|\.kodforge-[^/]*)\//i.test(rel);
 const isDocs = rel => /^(?:docs\/)|\.md$/i.test(rel);
 const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile)$/i.test(rel);
 const protectedPath = rel => /(?:^|\/)\.claude\/(?:settings[^/]*\.json(?:$|\/)|hooks(?:$|\/))/i.test(rel)
-  || (isWorkflow(rel) && /(?:^|\/)(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)(?:$|\/)/i.test(rel));
+  || (isWorkflow(rel) && (/(?:^|\/)approved(?:\/|$)/i.test(rel)
+    || /(?:^|\/)(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)(?:$|\/)/i.test(rel)));
 function phaseAllows(phase, rel, extra = {}) {
   const config = extra.config || defaults;
   if (!rel || rel === '..' || rel.startsWith('../') || protectedPath(rel)) return false;
@@ -96,6 +97,39 @@ function diffLines(root, base) {
 }
 const appendActivity = (root, item) => appendJsonl(workflow(root, 'activity.jsonl'), item);
 const readActivity = root => readJsonl(workflow(root, 'activity.jsonl'));
+function resultText(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(resultText).join('\n');
+  if (!value || typeof value !== 'object') return '';
+  if (typeof value.text === 'string') return value.text;
+  return [resultText(value.content), typeof value.result === 'string' ? value.result : ''].filter(Boolean).join('\n');
+}
+function parseVerification(result) {
+  const blocks = [...resultText(result).matchAll(/```kodforge-verification[ \t]*\r?\n([\s\S]*?)```/g)];
+  if (!blocks.length) throw new Error('missing block');
+  let value;
+  try { value = JSON.parse(blocks.at(-1)[1]); } catch { throw new Error('invalid JSON'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('expected a JSON object');
+  if (!value.requirements || typeof value.requirements !== 'object' || Array.isArray(value.requirements)) {
+    throw new Error('requirements must be an object');
+  }
+  const requirements = {};
+  for (const [id, valueStatus] of Object.entries(value.requirements)) {
+    const status = typeof valueStatus === 'string' ? valueStatus.toLowerCase() : '';
+    if (!['done', 'partial', 'not done', 'untested'].includes(status)) throw new Error('invalid status for ' + id);
+    requirements[id.toUpperCase()] = status;
+  }
+  const unresolved = value.unresolved === undefined ? [] : value.unresolved;
+  if (!Array.isArray(unresolved) || unresolved.some(item => typeof item !== 'string')) {
+    throw new Error('unresolved must be an array of strings');
+  }
+  return { requirements, unresolved };
+}
+function requirementIds(root) {
+  const file = workflow(root, 'requirements.md');
+  if (!fs.existsSync(file)) return [];
+  return [...new Set((fs.readFileSync(file, 'utf8').match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase()))].sort();
+}
 const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
 function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
@@ -310,6 +344,7 @@ function testHarness(root, state, config = defaults) {
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
   isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
-  diffLines, appendActivity, readActivity, askedSince, failureLine, failureSignature, newFailureLines, redProblem,
+  diffLines, appendActivity, readActivity, resultText, parseVerification, requirementIds, askedSince,
+  failureLine, failureSignature, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
   isTestPath, addedSkipMarkers, testHarness });

@@ -1,7 +1,9 @@
 'use strict';
 
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const c = require('../core');
 const { fail, output, now, log, planPath, phaseIndex, optional } = require('./util');
 
@@ -36,6 +38,26 @@ function skipReason(ctx, phase) {
 function save(ctx, snapshot = true) {
   if (snapshot) c.saveSnapshot(ctx.root);
   c.writeState(ctx.root, ctx.state);
+}
+
+function freezeApprovedPlan(ctx) {
+  const { root, state } = ctx;
+  const planFile = planPath(root, state);
+  const requirementsFile = c.workflow(root, 'requirements.md');
+  const planRel = c.relative(root, planFile);
+  const requirementsRel = c.relative(root, requirementsFile);
+  const plan = fs.readFileSync(planFile);
+  const requirements = fs.existsSync(requirementsFile) ? fs.readFileSync(requirementsFile) : null;
+  const approvedDir = c.workflow(root, 'approved');
+  fs.mkdirSync(approvedDir, { recursive: true });
+  fs.writeFileSync(path.join(approvedDir, 'plan.md'), plan);
+  if (requirements) fs.writeFileSync(path.join(approvedDir, 'requirements.md'), requirements);
+  else fs.rmSync(path.join(approvedDir, 'requirements.md'), { force: true });
+  state.approvedPlan = { ts: now(), plan: planRel, hashes: {
+    [planRel]: createHash('sha1').update(plan).digest('hex'),
+    [requirementsRel]: requirements
+      ? createHash('sha1').update(requirements).digest('hex') : 'MISSING'
+  } };
 }
 
 function move(ctx, target, reason) {
@@ -98,6 +120,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (flag === '--force') state.overrides.push({ phase: target, reason, problem: [...new Set(problems)].join('\n'), askedDeveloper: true, ts: now() });
   for (const [phase, why] of auto) move(ctx, phase, why);
   move(ctx, target, method === 'skip' ? flag : '');
+  if (target === 'approved' && from === phaseIndex('plan') && state.track !== 'bugfix') freezeApprovedPlan(ctx);
   if (target === 'implement' && from === phaseIndex('tests')) {
     state.testHarness = { ts: now(), files: c.testHarness(root, state, ctx.config) };
   }
