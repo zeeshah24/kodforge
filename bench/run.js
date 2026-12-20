@@ -66,8 +66,9 @@ function shell(command, cwd, timeoutMs) {
 const pluginExcludes = new Set(['.git', 'bench', 'bench-results', 'test', 'examples', 'docs', 'node_modules']);
 function stagePlugin() {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-bench-plugin-')));
-  fs.cpSync(pluginRoot, dir, { recursive: true,
-    filter: src => !pluginExcludes.has(path.relative(pluginRoot, src).split(path.sep)[0]) });
+  for (const name of fs.readdirSync(pluginRoot)) {
+    if (!pluginExcludes.has(name)) fs.cpSync(path.join(pluginRoot, name), path.join(dir, name), { recursive: true });
+  }
   return dir;
 }
 
