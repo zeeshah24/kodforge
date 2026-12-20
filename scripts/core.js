@@ -251,7 +251,9 @@ function testHarness(root, state, config = defaults) {
     .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean));
   const files = new Set();
   const listed = git(root, ['ls-files', '-co', '--exclude-standard', '-z']);
-  if (listed === null) throw new Error('Could not list test harness files.');
+  const tracked = git(root, ['ls-files', '-c', '-z']);
+  if (listed === null || tracked === null) throw new Error('Could not list test harness files.');
+  const trackedFiles = new Set(tracked.split('\0').filter(Boolean));
   for (const rel of listed.split('\0').filter(Boolean)) {
     if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
   }
@@ -261,7 +263,7 @@ function testHarness(root, state, config = defaults) {
     const rel = path.relative(root, absolute);
     if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) continue;
     const relative = rel.split(path.sep).join('/');
-    if (!isWorkflow(relative)) files.add(relative);
+    if (!isWorkflow(relative) && trackedFiles.has(relative)) files.add(relative);
   }
   const commandKeys = new Set(tokens);
   const scriptsKeys = new Set(['jest', 'mocha', 'ava', 'vitest', 'c8', 'nyc', 'tap']);

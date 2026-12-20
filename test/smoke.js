@@ -508,6 +508,16 @@ test('test harness includes npm lifecycle scripts for command-token scripts', ()
   assert.notEqual(core.testHarness(r.cwd, state)['package.json'], before['package.json']);
 });
 
+test('test harness includes command files only when tracked', () => {
+  const r = repo();
+  put(r.cwd, 'report.json', '{"generated":true}\n');
+  const state = { commands: { test: 'node report.json' } };
+  assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), false);
+  r.git('add', 'report.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track command file');
+  assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
+});
+
 test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {
   const r = repo({ governance: { refactor: 'always' } });
   r.toImplement(true);
