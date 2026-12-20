@@ -491,6 +491,23 @@ test('test harness freezes scripts and command files but permits dependency chan
   refused(commandFile.phase('set', 'run'), /Test setup changed after tests were frozen: check-fixture\.js/);
 });
 
+test('test harness includes npm lifecycle scripts for command-token scripts', () => {
+  const r = repo();
+  put(r.cwd, 'package.json', JSON.stringify({ scripts: {
+    check: 'node -e "process.exit(0)"',
+    precheck: 'node -e "process.exit(0)"',
+    postcheck: 'node -e "process.exit(0)"'
+  } }) + '\n');
+  r.git('add', 'package.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'custom npm scripts');
+  const state = { commands: { test: 'npm run check' } };
+  const before = core.testHarness(r.cwd, state);
+  const manifest = JSON.parse(fs.readFileSync(path.join(r.cwd, 'package.json'), 'utf8'));
+  manifest.scripts.precheck = 'node -e "process.exit(1)"';
+  put(r.cwd, 'package.json', JSON.stringify(manifest) + '\n');
+  assert.notEqual(core.testHarness(r.cwd, state)['package.json'], before['package.json']);
+});
+
 test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {
   const r = repo({ governance: { refactor: 'always' } });
   r.toImplement(true);

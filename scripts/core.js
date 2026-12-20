@@ -272,12 +272,15 @@ function testHarness(root, state, config = defaults) {
       try { pkg = JSON.parse(data.toString('utf8')); } catch { return data; }
       const selected = {};
       if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
-        if (Object.hasOwn(pkg, 'scripts')) {
-          const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
-          selected.scripts = Object.fromEntries(Object.entries(scripts)
-            .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || commandKeys.has(key))
-            .sort(([a], [b]) => a.localeCompare(b)));
-        }
+      if (Object.hasOwn(pkg, 'scripts')) {
+        const scripts = pkg.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
+        const commandScripts = [...commandKeys].filter(key => Object.hasOwn(scripts, key));
+        const relevantScripts = new Set([...commandScripts,
+          ...commandScripts.flatMap(key => ['pre' + key, 'post' + key])]);
+        selected.scripts = Object.fromEntries(Object.entries(scripts)
+          .filter(([key]) => key.includes('test') || key === 'pretest' || key === 'posttest' || relevantScripts.has(key))
+          .sort(([a], [b]) => a.localeCompare(b)));
+      }
         for (const key of scriptsKeys) if (Object.hasOwn(pkg, key)) selected[key] = pkg[key];
       }
       return JSON.stringify(selected);
