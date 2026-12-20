@@ -649,6 +649,40 @@ test('test harness includes command files only when tracked', () => {
   assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
 });
 
+test('test harness freezes files referenced by retained package scripts', () => {
+  const root = repo();
+  put(root.cwd, 'package.json', JSON.stringify({ scripts: { test: 'node scripts/run-tests.js' } }) + '\n');
+  put(root.cwd, 'scripts/run-tests.js', [
+    "if (require('fs').existsSync('tests/red.spec.js') && !require('../app')) {",
+    "  console.error('AssertionError: new behavior');",
+    '  process.exitCode = 1;',
+    '}'
+  ].join('\n'));
+  root.git('add', 'package.json', 'scripts/run-tests.js');
+  root.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'package test runner');
+  root.init();
+  root.advance('commands', 'set', 'test', 'npm test');
+  okay(root.check('--baseline'));
+  root.enterPlan(); root.approve(); root.advance('set', 'approved'); root.advance('set', 'tests');
+  put(root.cwd, 'tests/red.spec.js', '// red');
+  refused(root.check('test'), /AssertionError/);
+  root.advance('set', 'implement');
+  put(root.cwd, 'scripts/run-tests.js',
+    fs.readFileSync(path.join(root.cwd, 'scripts/run-tests.js'), 'utf8') + '\n// changed');
+  refused(root.phase('set', 'run'), /Test setup changed after tests were frozen: scripts\/run-tests\.js/);
+
+  const nested = repo();
+  put(nested.cwd, 'packages/a/package.json', JSON.stringify({ scripts: { test: 'sh ./run.sh' } }) + '\n');
+  put(nested.cwd, 'packages/a/run.sh', 'exit 0\n');
+  nested.git('add', 'packages/a/package.json', 'packages/a/run.sh');
+  nested.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'nested package runner');
+  const state = { commands: { test: 'npm --prefix packages/a test' } };
+  const before = core.testHarness(nested.cwd, state);
+  assert.ok(Object.hasOwn(before, 'packages/a/run.sh'));
+  put(nested.cwd, 'packages/a/run.sh', 'exit 1\n');
+  assert.notEqual(core.testHarness(nested.cwd, state)['packages/a/run.sh'], before['packages/a/run.sh']);
+});
+
 test('test harness freezes untracked runner files and remains stable when staged', () => {
   const runnerToImplement = () => {
     const r = repo();
