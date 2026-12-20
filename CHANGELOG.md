@@ -7,7 +7,7 @@ Notable user-facing changes are recorded here.
 ### Security
 
 - Red-test gates require new failure lines; newly added skip/only markers and post-freeze test setup changes are refused.
-- Approved plans and requirements are frozen; docs/final require a parsed verifier answer with every requirement done and no unresolved findings.
+- Approved plans and requirements are frozen; docs requires a current verifier answer, and final additionally requires every requirement done with no unresolved findings.
 
 ## [0.2.0] - 2026-12-18
 

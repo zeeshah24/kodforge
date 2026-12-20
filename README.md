@@ -131,7 +131,7 @@ The bundled `kodforge.config.json` provides defaults. A file of that name in the
 | After implement | Test setup selected by `testHarnessPaths` (runner config, test scripts and command files) stays frozen; changes require returning to tests and recording a new red run. |
 | Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
 | Review / verify | New npm resolved URLs allowed by policy; completed code-review and, when required, security-review skill calls. |
-| Docs / final | Parsed `kodforge-verification` answer with every requirement `done`, no unresolved items, and a matching code fingerprint. |
+| Docs / final | Parsed, current `kodforge-verification` answer with a matching code fingerprint; final additionally requires every requirement `done` and no unresolved items. |
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 
 Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error during an active workflow; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
