@@ -135,7 +135,10 @@ function approvalHashes(root, state) {
 function requirementIds(root) {
   const file = workflow(root, 'requirements.md');
   if (!fs.existsSync(file)) return [];
-  return [...new Set((fs.readFileSync(file, 'utf8').match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase()))].sort();
+  const ids = [...fs.readFileSync(file, 'utf8')
+    .matchAll(/^\s*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|\|\s*)?(?:\*\*|__)?(R\d+)\b/gim)]
+    .map(([, id]) => id.toUpperCase());
+  return [...new Set(ids)].sort();
 }
 const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
 function matchesPatterns(line, patterns = []) {

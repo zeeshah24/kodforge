@@ -523,6 +523,13 @@ test('requirements verifier parser validates the last block and result text shap
   assert.deepEqual(row.verification, { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
 });
 
+test('requirement IDs are read only from requirement-start lines', () => {
+  const r = repo();
+  put(r.cwd, '.kodforge/requirements.md',
+    'R1: Upload to Cloudflare R2\n- **R2** foo\n| R3 | x |\n');
+  assert.deepEqual(core.requirementIds(r.cwd), ['R1', 'R2', 'R3']);
+});
+
 test('new skip markers are refused but pre-existing test markers are not', () => {
   const r = repo();
   r.toTests();
