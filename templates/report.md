@@ -5,6 +5,8 @@ Base commit:
 ## Files changed
 
 ## Requirements covered
+Statuses come from the requirements verifier's `kodforge-verification` block.
+
 | ID | Status | Test | Code | Evidence | Notes |
 | --- | --- | --- | --- | --- | --- |
 

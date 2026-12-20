@@ -123,6 +123,7 @@ The bundled `kodforge.config.json` provides defaults. A file of that name in the
 | --- | --- |
 | Every forward transition | Git snapshot catches phase-forbidden path changes; direct edit hooks guard writable paths and protect workflow state/logs. |
 | Plan → approved | Developer's recorded approval, filled Consumers section, configured test command and baseline for every configured command. |
+| After approval | Plan and requirements are frozen (copies in `.kodforge/approved/`); changes need a return to plan and new approval. |
 | Green-field plan → approved | Developer approval and a filled Stack and structure section; Consumers, test command and baselines are skipped. |
 | Green-field scaffold → tests | Configured passing test baseline recorded in scaffold, baselines for other configured commands, and at most `governance.scaffoldMaxLines` production lines. |
 | Tests → implement | Red test command must fail with new failure lines versus baseline; command-start failures are refused. |
@@ -130,7 +131,7 @@ The bundled `kodforge.config.json` provides defaults. A file of that name in the
 | After implement | Test setup selected by `testHarnessPaths` (runner config, test scripts and command files) stays frozen; changes require returning to tests and recording a new red run. |
 | Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
 | Review / verify | New npm resolved URLs allowed by policy; completed code-review and, when required, security-review skill calls. |
-| Docs / final | Completed requirements verifier with a matching code fingerprint. |
+| Docs / final | Parsed `kodforge-verification` answer with every requirement `done`, no unresolved items, and a matching code fingerprint. |
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 
 Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error during an active workflow; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
@@ -141,7 +142,7 @@ Kodforge records local run time, developer waiting, token-cost estimates, test-f
 
 ## Limits
 
-Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. Rust inline `#[cfg(test)]` modules live in production files, so test-first phase separation needs integration tests under `tests/`. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.
+Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. Rust inline `#[cfg(test)]` modules live in production files, so test-first phase separation needs integration tests under `tests/`. Review findings are checked through the verifier because built-in review skills do not return machine-readable output. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.
 
 The packaged `/simplify` uses four reviewers with no documented per-call limit: when that exceeds the configured budget, feature uses a bounded refactor instead. The bundled review commands select Git scopes themselves (security-review needs an origin default branch); use the workflow scope to filter findings and cover omitted files. `/run` needs a runnable app. Usage is a transcript-based **estimate** at representative public API list prices, not a bill; overlapping sessions, missing transcripts, provider discounts and older model versions can affect it.
 
