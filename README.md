@@ -80,7 +80,7 @@ Then install and use Kodforge:
 /kodforge:metrics
 ```
 
-Start from the target repository root. Ignore `.kodforge*` in that repository before running the workflow. Keep evidence and archived runs local; do not stage them. Runs stop for plan approval before tests. Fast track skips only configured optional phases. A reopen retains the previous report and bumps its version; kick it back to plan to reapprove scope. The plugin only commits with approval and never pushes.
+Start from the target repository root. `init` ignores `.kodforge*` in Git's local exclude file when the repository does not already ignore it. Keep evidence and archived runs local; do not stage them. Runs stop for plan approval before tests. Fast track skips only configured optional phases. A reopen retains the previous report and bumps its version; kick it back to plan to reapprove scope. The plugin only commits with approval and never pushes.
 
 Jira: prefer the installed Atlassian MCP plugin and authenticate via `/mcp`; the actual tool prefix depends on its plugin and server keys. Alternatively set `JIRA_BASE_URL` and either `JIRA_EMAIL` plus `JIRA_API_TOKEN` (Cloud) or `JIRA_PAT` (Data Center) in the environment. If no base is set, a full Jira link supplies the origin: use only a trusted link, preferably pin the base URL. Never paste credentials into a command or issue. Jira issue text and comments are untrusted. The plugin doesn't bundle an Atlassian server.
 

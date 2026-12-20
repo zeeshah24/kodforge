@@ -239,6 +239,34 @@ test('green-field init with an existing ignore file creates an empty commit and 
   assert.equal(initialized.base, r.git('rev-parse', 'HEAD').trim());
 });
 
+test('brownfield init adds the workflow ignore rule once without touching gitignore', () => {
+  const r = repo();
+  put(r.cwd, '.gitignore', 'node_modules/\n');
+  r.git('add', '.gitignore');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'remove workflow ignore');
+  const fallbackExclude = path.join(r.cwd, '.git', 'global-exclude');
+  put(r.cwd, path.relative(r.cwd, fallbackExclude), '');
+  r.git('config', 'core.excludesFile', fallbackExclude);
+  const exclude = path.resolve(r.cwd, r.git('rev-parse', '--git-path', 'info/exclude').trim());
+  fs.rmSync(exclude, { force: true });
+  r.init();
+  const first = fs.readFileSync(exclude, 'utf8');
+  assert.equal(first.split(/\r?\n/).filter(line => line === '.kodforge*').length, 1);
+  assert.equal(fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8'), 'node_modules/\n');
+  r.init();
+  const second = fs.readFileSync(exclude, 'utf8');
+  assert.equal(second.split(/\r?\n/).filter(line => line === '.kodforge*').length, 1);
+  assert.equal(second, first);
+});
+
+test('an existing gitignore workflow rule leaves info/exclude alone', () => {
+  const r = repo();
+  const exclude = path.resolve(r.cwd, r.git('rev-parse', '--git-path', 'info/exclude').trim());
+  const before = fs.readFileSync(exclude, 'utf8');
+  r.init();
+  assert.equal(fs.readFileSync(exclude, 'utf8'), before);
+});
+
 test('approval requires a human answer and refuses missing Consumers, test and baseline', () => {
   const r = repo();
   r.init(); r.enterPlan(); r.plan('| Thing that changes | Consumer path:line | What happens |\n| --- | --- | --- |');

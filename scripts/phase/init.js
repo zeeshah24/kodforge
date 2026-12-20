@@ -9,6 +9,21 @@ const { context } = require('./gates');
 const { status } = require('./transitions');
 const { fail, output, now, log, storyKey } = require('./util');
 
+function ignoreWorkflow(root) {
+  if (c.git(root, ['check-ignore', '-q', '.kodforge/state.json']) !== null) return;
+  try {
+    const relative = c.git(root, ['rev-parse', '--git-path', 'info/exclude'])?.trim();
+    if (!relative) throw new Error('could not find Git exclude file');
+    const file = path.resolve(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const contents = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (contents.split(/\r?\n/).includes('.kodforge*')) return;
+    fs.appendFileSync(file, (contents && !contents.endsWith('\n') ? '\n' : '') + '.kodforge*\n');
+  } catch (error) {
+    process.stderr.write('kodforge: could not update Git exclude file: ' + (error.message || String(error)) + '\n');
+  }
+}
+
 function init([feature, ...args]) {
   if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light] [--bugfix] [--greenfield]');
   let story = '';
@@ -49,6 +64,7 @@ function init([feature, ...args]) {
     base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
     if (!base) fail('Could not read the new base commit.');
   }
+  ignoreWorkflow(root);
   const dir = c.workflow(root, '');
   let previous = null;
   let previousReadError = null;
