@@ -510,6 +510,9 @@ test('requirements verifier parser validates the last block and result text shap
     verificationBlock({ R1: 'done' })), { requirements: { R1: 'done' }, unresolved: [] });
   assert.throws(() => core.parseVerification('```kodforge-verification\n{bad json}\n```'), /invalid JSON/);
   assert.throws(() => core.parseVerification(verificationBlock({ R1: 'unknown' })), /invalid status/);
+  assert.throws(() => core.parseVerification(
+    '```kodforge-verification\n{"requirements":{"R1":"done"}}\n```'),
+  /unresolved must be an array of strings; use \[\] if none/);
   assert.throws(() => core.parseVerification('no verification answer'), /missing block/);
   assert.deepEqual(core.parseVerification(valid), { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
   assert.deepEqual(core.parseVerification({ content: [{ type: 'text', text: 'prefix' },

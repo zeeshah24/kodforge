@@ -120,9 +120,9 @@ function parseVerification(result) {
     if (!['done', 'partial', 'not done', 'untested'].includes(status)) throw new Error('invalid status for ' + id);
     requirements[id.toUpperCase()] = status;
   }
-  const unresolved = value.unresolved === undefined ? [] : value.unresolved;
+  const unresolved = value.unresolved;
   if (!Array.isArray(unresolved) || unresolved.some(item => typeof item !== 'string')) {
-    throw new Error('unresolved must be an array of strings');
+    throw new Error('unresolved must be an array of strings; use [] if none');
   }
   return { requirements, unresolved };
 }
