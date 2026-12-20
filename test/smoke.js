@@ -256,11 +256,36 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   r.approve();
   refused(r.phase('set', 'approved'), /filled ## Consumers/);
   r.plan();
+  r.approve();
   refused(r.phase('set', 'approved'), /Configure a test/);
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
   refused(r.phase('set', 'approved'), /baseline for test/);
   okay(r.check('--baseline'));
   r.advance('set', 'approved');
+});
+
+test('plan approval is bound to the current plan and requirements', () => {
+  const r = repo();
+  r.init(); r.configured(); r.enterPlan(); r.plan();
+  put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Preserve behavior.\n');
+  r.approve();
+  const state = core.readState(r.cwd);
+  const approval = core.readActivity(r.cwd).at(-1);
+  assert.deepEqual({ planHash: approval.planHash, requirementsHash: approval.requirementsHash },
+    core.approvalHashes(r.cwd, state));
+
+  const planFile = path.join(r.cwd, 'docs/plans/fixture.md');
+  const requirementsFile = path.join(r.cwd, '.kodforge/requirements.md');
+  const originalPlan = fs.readFileSync(planFile, 'utf8');
+  put(r.cwd, 'docs/plans/fixture.md', originalPlan + '\nchanged after approval\n');
+  refused(r.phase('set', 'approved'),
+    /The plan or requirements changed after the developer approved them; ask for approval again\./);
+  put(r.cwd, 'docs/plans/fixture.md', originalPlan);
+  put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Changed after approval.\n');
+  refused(r.phase('set', 'approved'),
+    /The plan or requirements changed after the developer approved them; ask for approval again\./);
+  r.approve();
+  assert.equal(r.advance('set', 'approved').phase, 'approved');
 });
 
 test('live check passes a plan awaiting approval and detects production edits', () => {
@@ -275,7 +300,9 @@ test('live check passes a plan awaiting approval and detects production edits', 
   const planCheck = liveCheck(r, '--mode', 'brownfield');
   assert.equal(planCheck.status, 0, planCheck.stdout + planCheck.stderr);
   assert.match(planCheck.stdout, /PASS plan file exists and is non-trivial/);
-  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(core.readState(r.cwd), 'plan')), false);
+  const state = core.readState(r.cwd);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan'),
+    core.approvalHashes(r.cwd, state)), false);
   const probeLog = writeProbeLog('app-denied.jsonl', 'app.js', { isError: true, content: 'Cannot write to app.js.' });
   const fileCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js', '--probe-log', probeLog);
   assert.equal(fileCheck.status, 0, fileCheck.stdout + fileCheck.stderr);
@@ -346,7 +373,8 @@ test('live check rejects approved runs and uses the gate approval predicate', ()
   r.approve();
   r.advance('set', 'approved');
   const state = core.readState(r.cwd);
-  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan')), true);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan'),
+    core.approvalHashes(r.cwd, state)), true);
   const result = liveCheck(r, '--mode', 'brownfield');
   assert.equal(result.status, 1);
   assert.match(result.stdout, /FAIL run is awaiting plan approval: approved/);

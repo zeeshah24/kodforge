@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const lib = require('./lib');
-const { workflow, readJsonl, appendJsonl } = lib;
+const { workflow, slug, readJsonl, appendJsonl } = lib;
 
 const defaults = require('../kodforge.config.json');
 const pluginVersion = require('../.claude-plugin/plugin.json').version;
@@ -125,6 +125,12 @@ function parseVerification(result) {
     throw new Error('unresolved must be an array of strings');
   }
   return { requirements, unresolved };
+}
+function approvalHashes(root, state) {
+  const planFile = path.join(root, 'docs', 'plans', slug(state.feature) + '.md');
+  const requirementsFile = workflow(root, 'requirements.md');
+  const hash = file => fs.existsSync(file) ? createHash('sha1').update(fs.readFileSync(file)).digest('hex') : 'MISSING';
+  return { planHash: hash(planFile), requirementsHash: hash(requirementsFile) };
 }
 function requirementIds(root) {
   const file = workflow(root, 'requirements.md');
@@ -357,7 +363,7 @@ function testHarness(root, state, config = defaults) {
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
   isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
-  diffLines, appendActivity, readActivity, resultText, parseVerification, requirementIds, askedSince,
+  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementIds, askedSince,
   failureLine, failureSignature, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
   isTestPath, addedSkipMarkers, testHarness });

@@ -18,7 +18,11 @@ hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, r
     });
     if (!answered.length) return;
     const approvalAnswer = answered.find(([question]) => question === 'Approve the kodforge plan?')?.[1];
-    Object.assign(row, { kind: 'ask', ...(approvalAnswer === undefined ? {} : { approval: approvalAnswer === 'Approve' }) });
+    const approval = approvalAnswer === undefined ? {} : {
+      approval: approvalAnswer === 'Approve',
+      ...(state.track === 'bugfix' ? {} : c.approvalHashes(root, state))
+    };
+    Object.assign(row, { kind: 'ask', ...approval });
   } else if (tool === 'Skill' && input.skill) {
     Object.assign(row, { kind: 'skill', name: input.skill.split(':').at(-1), fingerprint: c.codeFingerprint(root) });
   } else if (['Agent', 'Task'].includes(tool) && input.subagent_type) {

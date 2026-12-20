@@ -3,7 +3,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
 const c = require('../core');
 const { fail, output, now, log, planPath, phaseIndex, optional } = require('./util');
 
@@ -53,10 +52,10 @@ function freezeApprovedPlan(ctx) {
   fs.writeFileSync(path.join(approvedDir, 'plan.md'), plan);
   if (requirements) fs.writeFileSync(path.join(approvedDir, 'requirements.md'), requirements);
   else fs.rmSync(path.join(approvedDir, 'requirements.md'), { force: true });
+  const hashes = c.approvalHashes(root, state);
   state.approvedPlan = { ts: now(), plan: planRel, hashes: {
-    [planRel]: createHash('sha1').update(plan).digest('hex'),
-    [requirementsRel]: requirements
-      ? createHash('sha1').update(requirements).digest('hex') : 'MISSING'
+    [planRel]: hashes.planHash,
+    [requirementsRel]: hashes.requirementsHash
   } };
 }
 
