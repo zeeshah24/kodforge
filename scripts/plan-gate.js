@@ -27,7 +27,7 @@ function mentionsProtected(text) {
 function mentionsRootConfig(text) {
   return /(?:^|[\/\s"'=:])kodforge\.config\.json(?=$|[\s"',;)])/i.test(text.replace(/\\/g, '/'));
 }
-function editProblem(phase, rel, config) {
+function editProblem(phase, rel, config, greenfield) {
   const kind = c.isTestPath(rel, config) ? 'test file'
     : c.matchesAny(rel, config.testHarnessPaths || [], '') ? 'test setup'
       : c.isDocs(rel) ? 'docs' : c.isWorkflow(rel) || c.protectedPath(rel) ? 'other' : 'production code';
@@ -37,7 +37,7 @@ function editProblem(phase, rel, config) {
   } else if (c.isWorkflow(rel) || c.protectedPath(rel)) {
     fix = 'Use Kodforge workflow commands to change this protected path.';
   } else {
-    const next = c.nextAllowedPhase(phase, rel, config);
+    const next = c.nextAllowedPhase(phase, rel, config, greenfield);
     if (next) fix = 'It becomes writable in ' + next + '; finish ' + phase + ' and run PHASE set ' + next + '.';
     else {
       const index = c.PHASES.indexOf(phase);
@@ -77,7 +77,7 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
       return deny('kodforge.config.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue.');
     }
     const deniedPath = paths.find(rel => !c.phaseAllows(phase, rel, { config }));
-    if (deniedPath) return deny(editProblem(phase, deniedPath, config));
+    if (deniedPath) return deny(editProblem(phase, deniedPath, config, state.greenfield));
     return;
   }
   const command = input.command || '';

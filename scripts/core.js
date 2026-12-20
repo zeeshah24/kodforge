@@ -49,9 +49,9 @@ function phaseAllows(phase, rel, extra = {}) {
   if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);
   return false;
 }
-function nextAllowedPhase(phase, rel, config = defaults) {
+function nextAllowedPhase(phase, rel, config = defaults, greenfield = false) {
   const index = lib.PHASES.indexOf(phase);
-  return lib.PHASES.slice(index + 1).find(next => phaseAllows(next, rel, { config })) || null;
+  return lib.PHASES.slice(index + 1).find(next => (greenfield || next !== 'scaffold') && phaseAllows(next, rel, { config })) || null;
 }
 function snapshot(root, config = loadConfig(root)) {
   const status = git(root, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);

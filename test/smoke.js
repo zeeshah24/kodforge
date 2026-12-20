@@ -1214,8 +1214,9 @@ test('plan-gate edit refusals name the file kind and next step', () => {
   docs.init(); docs.enterPlan(); docs.plan();
   const docsReason = JSON.parse(docs.hook('plan-gate', 'Edit', { file_path: 'README.md' }))
     .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
-  assert.equal(docsReason, 'plan cannot write README.md (docs). It becomes writable in scaffold; finish plan and run PHASE set scaffold.');
-  assert.equal(core.nextAllowedPhase('plan', 'README.md', core.loadConfig(docs.cwd)), 'scaffold');
+  assert.equal(docsReason, 'plan cannot write README.md (docs). It becomes writable in implement; finish plan and run PHASE set implement.');
+  assert.equal(core.nextAllowedPhase('plan', 'README.md', core.loadConfig(docs.cwd)), 'implement');
+  assert.equal(core.nextAllowedPhase('plan', 'README.md', core.loadConfig(docs.cwd), true), 'scaffold');
 });
 
 test('review model uses sonnet for small diffs and opus for large or security changes', () => {
