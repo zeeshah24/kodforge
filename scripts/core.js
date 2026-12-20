@@ -293,7 +293,12 @@ function testHarness(root, state, config = defaults) {
     let pkg;
     try { pkg = JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8')); } catch { continue; }
     const scripts = pkg?.scripts && typeof pkg.scripts === 'object' && !Array.isArray(pkg.scripts) ? pkg.scripts : {};
-    for (const body of Object.values(retainedScripts(scripts))) {
+    const testScripts = [...new Set([...testTokens,
+      ...Object.keys(scripts).filter(key => key.includes('test'))])].filter(key => Object.hasOwn(scripts, key));
+    const testScriptBodies = new Set([...testScripts, ...testScripts.flatMap(key => ['pre' + key, 'post' + key]),
+      ...Object.keys(scripts).filter(key => key.includes('test'))]);
+    for (const [key, body] of Object.entries(scripts)) {
+      if (!testScriptBodies.has(key)) continue;
       if (typeof body === 'string') addCommandFiles(commandTokensFrom(body), path.dirname(path.join(root, rel)));
     }
   }

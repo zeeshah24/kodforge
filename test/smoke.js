@@ -574,6 +574,20 @@ test('test harness freezes files referenced by retained package scripts', () => 
   assert.ok(Object.hasOwn(before, 'packages/a/run.sh'));
   put(nested.cwd, 'packages/a/run.sh', 'exit 1\n');
   assert.notEqual(core.testHarness(nested.cwd, state)['packages/a/run.sh'], before['packages/a/run.sh']);
+
+  const lintTarget = repo();
+  put(lintTarget.cwd, 'package.json', JSON.stringify({ scripts: {
+    test: 'node -e "process.exit(0)"',
+    lint: 'eslint src/index.js'
+  } }) + '\n');
+  put(lintTarget.cwd, 'src/index.js', 'module.exports = 1;\n');
+  lintTarget.git('add', 'package.json', 'src/index.js');
+  lintTarget.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'test and lint scripts');
+  const lintState = { commands: { lint: 'npm run lint', test: 'npm test' } };
+  const lintBefore = core.testHarness(lintTarget.cwd, lintState);
+  assert.equal(Object.hasOwn(lintBefore, 'src/index.js'), false);
+  put(lintTarget.cwd, 'src/index.js', 'module.exports = 2;\n');
+  assert.deepEqual(core.testHarness(lintTarget.cwd, lintState), lintBefore);
 });
 
 test('test harness freezes untracked runner files and remains stable when staged', () => {
