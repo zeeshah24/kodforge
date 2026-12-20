@@ -77,8 +77,7 @@ const changedBetween = (before, after) => [...new Set([...Object.keys(before), .
 function phaseExitPaths(root, state, config, before, after) {
   const committedInFinal = state.phase === 'final' && state.finalHead !== git(root, ['rev-parse', 'HEAD'])?.trim();
   return changedBetween(before, after).filter(rel => {
-    if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)$/i.test(rel)) return false;
-    if (rel === 'kodforge.config.json') return false;
+    if (isWorkflow(rel) || rel === 'kodforge.config.json') return false;
     if (committedInFinal && !Object.hasOwn(after, rel)) {
       const blob = git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
       if (before[rel] === (blob || 'DELETED')) return false;

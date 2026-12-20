@@ -1472,6 +1472,40 @@ test('Bash evidence truncates long responses and retains head and tail', () => {
   assert.equal(entry.response.length, 4003);
 });
 
+test('instant warnings are off by default and do not emit output', () => {
+  const r = repo();
+  r.init();
+  assert.equal(r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done'), '');
+  assert.equal(fs.existsSync(path.join(r.cwd, '.kodforge/warnings.json')), false);
+});
+
+test('instant warnings do not write state when the phase snapshot is unavailable', () => {
+  const r = repo({ instantWarnings: true });
+  r.init();
+  fs.rmSync(path.join(r.cwd, '.kodforge/snapshot.json'));
+  assert.equal(r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done'), '');
+  assert.equal(fs.existsSync(path.join(r.cwd, '.kodforge/warnings.json')), false);
+});
+
+test('instant warnings report each newly forbidden path once', () => {
+  const r = repo({ instantWarnings: true });
+  r.toTests();
+  put(r.cwd, 'src/x.js', 'module.exports = true;\n');
+  const warning = r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done');
+  const context = 'kodforge: tests does not allow changes to src/x.js; this will block the next PHASE set. ' +
+    'Revert them (git checkout -- <path>, or delete untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
+  assert.deepEqual(JSON.parse(warning), { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/warnings.json'), 'utf8')),
+    { phase: 'tests', paths: ['src/x.js'] });
+  assert.equal(r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done'), '');
+
+  put(r.cwd, 'src/y.js', 'module.exports = false;\n');
+  const next = JSON.parse(r.hook('log-bash', 'PowerShell', { command: 'New-Item src/y.js' }, 'done'));
+  assert.match(next.hookSpecificOutput.additionalContext, /tests does not allow changes to src\/y\.js/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/warnings.json'), 'utf8')),
+    { phase: 'tests', paths: ['src/x.js', 'src/y.js'] });
+});
+
 test('Jira fallback renders ADF, custom fields, comments and links; distinguishes 401 and 404', async () => {
   const payload = { names: { customfield_42: 'Acceptance criteria' }, fields: {
     summary: 'Fixture', description: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'ADF detail', marks: [{ type: 'strong' }] }] }] },

@@ -165,6 +165,7 @@
     "**/.gradle/**",
     "**/TestResults/**"
   ],
+  "instantWarnings": false,
   "dependencyPolicy": {
     "enabled": false,
     "scope": "workflow",

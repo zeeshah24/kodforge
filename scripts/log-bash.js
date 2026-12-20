@@ -1,11 +1,39 @@
 'use strict';
 
-const c = require('./lib');
+const fs = require('node:fs');
+const c = require('./core');
 const { hook } = require('./shell');
+const fix = 'Revert them (git checkout -- <path>, or delete untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
 
-hook(({ tool_input: input = {}, tool_response: result }, cwd, root, state) => {
+function warn(root, state) {
+  try {
+    const config = c.loadConfig(root);
+    if (!config.instantWarnings) return;
+    const before = c.loadSnapshot(root);
+    const after = c.snapshot(root, config);
+    const paths = c.phaseExitPaths(root, state, config, before, after);
+    const file = c.workflow(root, 'warnings.json');
+    let current;
+    try { current = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+    const reset = current?.phase !== state.phase || !Array.isArray(current.paths);
+    const warned = reset ? [] : current.paths.filter(path => typeof path === 'string');
+    const fresh = paths.filter(path => !warned.includes(path));
+    if (!reset && !fresh.length) return;
+    c.writeJson(file, { phase: state.phase, paths: [...new Set([...warned, ...fresh])] });
+    if (!fresh.length) return;
+    const shown = fresh.slice(0, 10).join(', ') + (fresh.length > 10 ? ' and ' + (fresh.length - 10) + ' more' : '');
+    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse',
+      additionalContext: 'kodforge: ' + state.phase + ' does not allow changes to ' + shown +
+        '; this will block the next PHASE set. ' + fix } }));
+  } catch {
+    return;
+  }
+}
+
+hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, root, state) => {
   if (!state || state.phase === 'reported') return;
   const text = typeof result === 'string' ? result : JSON.stringify(result ?? '');
   const response = text.length > 4000 ? text.slice(0, 2000) + '\n…\n' + text.slice(-2000) : text;
   c.appendJsonl(c.workflow(root, 'run-log.jsonl'), { ts: new Date().toISOString(), phase: state.phase, command: input.command, response });
+  if (['Bash', 'PowerShell'].includes(tool)) warn(root, state);
 }, { onError: 'report' });
