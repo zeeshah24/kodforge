@@ -128,7 +128,7 @@ function redProblem(run, baseline) {
   if (!run) return 'test: no qualifying run';
   if (run.exitCode === 0) return 'test: passed; a red run must fail.';
   if ([126, 127].includes(run.exitCode) ||
-      /: (?:command )?not found\b|is not recognized as an internal or external command|The system cannot find the path specified/i.test(run.tail || '')) {
+      /^(?:\S*\/)?(?:ba|z|da|k)?sh:(?: line \d+:| \d+:)? \S+: (?:command )?not found\b|^(?:\S*\/)?zsh: command not found: \S+|is not recognized as an internal or external command|The system cannot find the path specified/im.test(run.tail || '')) {
     return 'test: the command could not start (exit ' + run.exitCode + '); fix the test command or runner setup before recording the red run.';
   }
   if (newFailureLines(run, baseline) === 0) {

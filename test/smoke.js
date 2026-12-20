@@ -165,8 +165,12 @@ test('red requires a command failure with new failure lines', () => {
   assert.match(core.redProblem({ exitCode: 127, signature: [], tail: '' }, baseline), /command could not start \(exit 127\)/);
   assert.match(core.redProblem({ exitCode: 1, signature: [], tail: 'foo is not recognized as an internal or external command' }, baseline),
     /command could not start \(exit 1\)/);
+  for (const tail of ['/bin/sh: 1: foo: not found', 'bash: foo: command not found', 'zsh: command not found: foo']) {
+    assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
+  }
   assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
   assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError [ERR_ASSERTION]: not found'], tail: 'AssertionError [ERR_ASSERTION]: not found' }, baseline), '');
   assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
   assert.equal(core.newFailureLines({ signature: ['one', 'two'] }), 2);
 });
