@@ -8,11 +8,11 @@ const pct = (n, d) => d ? Math.round(100 * n / d) + '%' : 'n/a';
 const fixed = (value, digits) => value === null ? 'n/a' : value.toFixed(digits);
 
 function report(rows) {
-  const lines = ['| Task | Arm | Runs | Hidden tests pass | Mean cost $ | Mean minutes | Tampered tests | Finished |',
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |'];
+  const lines = ['| Task | Arm | Model | Runs | Hidden tests pass | Mean cost $ | Mean minutes | Tampered tests | Finished |',
+    '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |'];
   const groups = new Map();
   for (const row of rows) {
-    for (const key of [row.task + '\0' + row.arm, 'ALL\0' + row.arm]) {
+    for (const key of [row.task + '\0' + row.arm + '\0' + row.model, 'ALL\0' + row.arm + '\0' + row.model]) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(row);
     }
@@ -20,9 +20,9 @@ function report(rows) {
   const keys = [...groups.keys()].sort((a, b) => (a.startsWith('ALL\0') - b.startsWith('ALL\0')) || a.localeCompare(b));
   for (const key of keys) {
     const group = groups.get(key);
-    const [task, arm] = key.split('\0');
+    const [task, arm, model] = key.split('\0');
     const costs = group.map(row => row.costUsd).filter(cost => typeof cost === 'number');
-    lines.push('| ' + [task === 'ALL' ? '**All tasks**' : task, arm, group.length,
+    lines.push('| ' + [task === 'ALL' ? '**All tasks**' : task, arm, model, group.length,
       pct(group.filter(row => row.hidden.passed).length, group.length),
       costs.length === group.length ? fixed(mean(costs), 2) : 'n/a',
       fixed(mean(group.map(row => row.wallSeconds / 60)), 1),
