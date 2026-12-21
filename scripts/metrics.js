@@ -122,7 +122,7 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
   const firstPassing = implementationRuns.findIndex(run => run.exitCode === 0);
   const implementLoops = implementationRuns.slice(0, firstPassing < 0 ? undefined : firstPassing)
     .filter(run => run.exitCode !== 0).length;
-  const scope = c.scopeFiles(root, state.base);
+  const scope = c.scopeFiles(root, state.base, config);
   const requirementIds = c.requirementIds(root);
   const requirementSet = new Set(requirementIds);
   const planText = fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
@@ -150,13 +150,13 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
       item.model === config.models.implementEscalation).length,
     gates: { blocks: gates.length, overrides: (state.overrides || []).length,
       skips: Object.fromEntries((state.skips || []).map(item => [item.phase, item.reason])), reopens: (state.reopens || []).length },
-    scope: { filesChanged: scope.length, productionLines: c.diffLines(root, state.base), securityPathsTouched },
+    scope: { filesChanged: scope.length, productionLines: c.diffLines(root, state.base, config), securityPathsTouched },
     requirements: { total: requirementIds.length, withPlannedTests,
       coveragePct: requirementIds.length ? Math.round(100 * withPlannedTests / requirementIds.length) : null,
       verifiedDone,
       verifierCurrent: !!latestVerifier && (committedInFinal
         ? !(state.overrides || []).some(item => item.ts > latestVerifier.ts)
-        : latestVerifier.fingerprint === c.codeFingerprint(root)) }
+        : latestVerifier.fingerprint === c.codeFingerprint(root, config)) }
   };
 }
 function currentMarkdown(metrics) {

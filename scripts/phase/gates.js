@@ -33,22 +33,22 @@ function context(root, state) {
     return 'Budget of $' + budget.maxUsd + ' reached ($' + budget.spentUsd.toFixed(2) +
       ' estimated). Ask the developer to raise budget.maxUsd in kodforge.config.json outside Claude, or use --force with their answer.';
   }
-  const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base),
-    productionLines: c.diffLines(root, state.base), refactorMaySkip: !!refactorSkip() });
+  const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base, config),
+    productionLines: c.diffLines(root, state.base, config), refactorMaySkip: !!refactorSkip() });
   const lightReopen = () => state.reopens?.at(-1)?.light;
   function refactorSkip() {
     if (governance.refactor === 'off') return 'refactor mode off';
     if (governance.refactor === 'always') return '';
-    if (c.diffLines(root, state.base) < governance.skipRefactorBelowLines) return 'production change below refactor threshold';
+    if (c.diffLines(root, state.base, config) < governance.skipRefactorBelowLines) return 'production change below refactor threshold';
     return '';
   }
   function security() {
-    const touched = c.scopeFiles(root, state.base).map(item => item.path).filter(rel => c.matchesAny(rel, governance.securityPaths));
+    const touched = c.scopeFiles(root, state.base, config).map(item => item.path).filter(rel => c.matchesAny(rel, governance.securityPaths));
     return { mode: governance.securityReview, required: governance.securityReview !== 'risk-based' || touched.length > 0, touched };
   }
   function bugfixProblem() {
     if (state.track !== 'bugfix') return '';
-    const lines = c.diffLines(root, state.base);
+    const lines = c.diffLines(root, state.base, config);
     const touched = security().touched;
     if (lines <= governance.bugfixMaxLines && !touched.length) return '';
     return 'Bugfix track allows at most ' + governance.bugfixMaxLines +
@@ -57,7 +57,7 @@ function context(root, state) {
       '). Run PHASE track standard to continue with plan approval.';
   }
   function reviewModel() {
-    return c.diffLines(root, state.base) < governance.smallChangeLines && !security().touched.length
+    return c.diffLines(root, state.base, config) < governance.smallChangeLines && !security().touched.length
       ? config.models.reviewSmall : config.models.review;
   }
   const activity = () => c.readActivity(root);
@@ -85,11 +85,11 @@ function context(root, state) {
   const hasFailingTestRun = () => failingTestRuns().some(run => !c.redProblem(run, state.baseline.test));
   function failingTestProblem() {
     const runs = failingTestRuns();
-    return runs.length ? c.redProblem(runs.at(-1), state.baseline.test) || 'Record a failing test run in tests before implementation.'
-      : 'Record a failing test run in tests before implementation.';
+    return runs.length ? c.redProblem(runs.at(-1), state.baseline.test) || 'Record a failing test run in tests before implementation; run CHECK test.'
+      : 'Record a failing test run in tests before implementation; run CHECK test.';
   }
   const locks = () => config.dependencyPolicy.enabled ? c.lockfileViolations(root,
-    new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm) : [];
+    new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm, config) : [];
   const plan = () => fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
   const section = (doc, name) => {
     const lines = doc.split(/\r?\n/);
@@ -100,24 +100,16 @@ function context(root, state) {
   };
   function writeProblem() {
     const before = c.loadSnapshot(root);
-    const after = c.snapshot(root);
-    const committedInFinal = state.phase === 'final' && state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
-    const paths = c.changedBetween(before, after).filter(rel => {
-      if (/^\.kodforge\/(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)$/i.test(rel)) return false;
-      if (rel === 'kodforge.config.json') return false;
-      if (committedInFinal && !Object.hasOwn(after, rel)) {
-        const blob = c.git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
-        if (before[rel] === (blob || 'DELETED')) return false;
-      }
-      return !c.phaseAllows(state.phase, rel, { config });
-    });
-    return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ')] : [];
+    const after = c.snapshot(root, config);
+    const paths = c.phaseExitPaths(root, state, config, before, after);
+    return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ') +
+      '. Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).'] : [];
   }
   const currentPlanApproval = () => planApproval(activity(), phaseStart());
   const approvals = () => hasPlanApproval(activity(), phaseStart(), c.approvalHashes(root, state));
   const approvalProblem = () => currentPlanApproval()?.approval === true
     ? 'The plan or requirements changed after the developer approved them; ask for approval again.'
-    : 'Developer plan approval is not recorded.';
+    : 'Developer plan approval is not recorded; ask the developer to answer the approval card before running PHASE set approved.';
   function approvedPlanProblems(target) {
     if (!state.approvedPlan || c.PHASES.indexOf(target) <= c.PHASES.indexOf('approved')) return [];
     const requirementsRel = c.relative(root, c.workflow(root, 'requirements.md'));
@@ -139,36 +131,42 @@ function context(root, state) {
     problems.push(...approvedPlanProblems(target));
     if (target === 'approved') {
       if (state.track === 'bugfix') {
-        if (!state.commands.test) problems.push('Configure a test command.');
-        if (!state.baseline.test) problems.push('Record a baseline for test.');
+        if (!state.commands.test) problems.push('Run PHASE commands set test "<command>", then CHECK --baseline.');
+        if (!state.baseline.test) problems.push('Run CHECK --baseline to record a baseline for test.');
       } else if (state.greenfield) {
         if (enforced && !approvals()) problems.push(approvalProblem());
         const stack = section(plan(), 'Stack and structure')
           .replace(/^Green-field: language\/framework, test runner, directory layout and the files scaffold creates\. Existing repositories: n\/a\.\s*$/im, '');
-        if (stack.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Stack and structure section.');
+        if (stack.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Stack and structure section; edit ' +
+          c.relative(root, planPath(root, state)) + ' and run PHASE set approved.');
       } else {
         if (enforced && !approvals()) problems.push(approvalProblem());
         const consumers = section(plan(), 'Consumers').split('\n').filter(line =>
           !/^\s*\|?\s*Thing that changes\s*\|/i.test(line)).join('');
-        if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section.');
-        if (governance.requireCommands !== false && !state.commands.test) problems.push('Configure a test command.');
-        for (const name of Object.keys(state.commands)) if (!state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
+        if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section; edit ' +
+          c.relative(root, planPath(root, state)) + ' and run PHASE set approved.');
+        if (governance.requireCommands !== false && !state.commands.test) {
+          problems.push('Run PHASE commands set test "<command>", then CHECK --baseline.');
+        }
+        for (const name of Object.keys(state.commands)) if (!state.baseline[name]) {
+          problems.push('Run CHECK --baseline to record a baseline for ' + name + '.');
+        }
       }
     }
     if (target === 'tests' && state.greenfield && state.phase === 'scaffold') {
-      if (!state.commands.test) problems.push('Configure a test command.');
+      if (!state.commands.test) problems.push('Run PHASE commands set test "<command>", then CHECK --baseline.');
       const scaffoldStarted = c.enteredAt(state, 'scaffold');
       if (!state.baseline.test || state.baseline.test.exitCode !== 0 || state.baseline.test.ts < scaffoldStarted) {
         problems.push('Scaffold must end with a passing test baseline (CHECK --baseline).');
       }
       for (const name of Object.keys(state.commands)) {
-        if (name !== 'test' && !state.baseline[name]) problems.push('Record a baseline for ' + name + '.');
+        if (name !== 'test' && !state.baseline[name]) problems.push('Run CHECK --baseline to record a baseline for ' + name + '.');
       }
-      const lines = c.diffLines(root, state.base);
+      const lines = c.diffLines(root, state.base, config);
       const firstScaffold = !state.history.some(entry => entry.phase === 'tests');
       if (firstScaffold && lines > governance.scaffoldMaxLines) {
         problems.push('Scaffold allows at most ' + governance.scaffoldMaxLines +
-          ' production lines (now ' + lines + '); move feature code to implement.');
+          ' production lines (now ' + lines + '); keep scaffold code minimal and move feature changes to implement.');
       }
     }
     if (target === 'implement' && !hasFailingTestRun()) {
@@ -188,7 +186,7 @@ function context(root, state) {
     if (['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
       const phase = ({ run: 'refactor', verify: 'review', final: 'docs' })[target] || 'implement';
       const problem = c.judgeCommandRun('test', runSince(testCommand(), c.effectiveEnter(state, phase)).at(-1), state.baseline.test);
-      if (problem) problems.push(problem + ' since ' + phase + '.');
+      if (problem) problems.push(problem + ' since ' + phase + '. Fix the failure or run CHECK test after finishing ' + phase + '.');
     }
     if (target === 'verify' && enforced) {
       for (const name of ['code-review', ...(security().required ? ['security-review'] : [])]) {
@@ -200,7 +198,7 @@ function context(root, state) {
     if (['docs', 'final'].includes(target) && enforced && state.track !== 'bugfix') {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
-      else if (verifier.fingerprint !== c.codeFingerprint(root)) problems.push('Code changed after requirements-verifier; rerun it.');
+      else if (verifier.fingerprint !== c.codeFingerprint(root, config)) problems.push('Code changed after requirements-verifier; rerun it.');
       else if (verifier.verificationError || !verifier.verification) {
         const reason = verifier.verificationError || 'missing block';
         problems.push('requirements-verifier answer has no valid kodforge-verification block (' + reason + '); rerun it.');
@@ -215,7 +213,8 @@ function context(root, state) {
           }
         }
         for (const item of verifier.verification.unresolved || []) {
-          problems.push('Unresolved per requirements-verifier: ' + item.slice(0, 120));
+          problems.push('Unresolved per requirements-verifier: ' + item.slice(0, 120) +
+            '. Fix it, or return to plan to descope it with developer approval.');
         }
       }
     }
@@ -223,18 +222,25 @@ function context(root, state) {
     if (target === 'final') {
       for (const name of Object.keys(state.commands)) {
         const problem = c.judgeCommandRun(name, runSince(name, c.effectiveEnter(state, 'docs')).at(-1), state.baseline[name]);
-        if (problem && !problems.some(text => text.startsWith(name + ':'))) problems.push(problem + ' since docs.');
+        if (problem && !problems.some(text => text.startsWith(name + ':'))) {
+          problems.push(problem + ' since docs. Fix the failure or run CHECK ' + name + ' after updating docs.');
+        }
       }
       const deletions = section(plan(), 'Deletions');
-      for (const item of c.scopeFiles(root, state.base)) {
+      for (const item of c.scopeFiles(root, state.base, config)) {
         if (item.status === 'D' && state.track === 'bugfix') {
           problems.push('bugfix track cannot delete files; run PHASE track standard');
         } else if (item.status === 'D' && !deletions.split(/\r?\n/).some(line =>
             line.split(/[`|]/).some(cell => cell.trim().replace(/^[-*]\s+/, '') === item.path)
-            || line.trim().replace(/^[-*]\s+/, '').startsWith(item.path + ':'))) problems.push('Unplanned deletion: ' + item.path);
+            || line.trim().replace(/^[-*]\s+/, '').startsWith(item.path + ':'))) {
+          problems.push('Unplanned deletion: ' + item.path +
+            '. Undo only that deletion after checking git diff ' + item.path + ', or return to plan (PHASE set plan) and get approval for it under ## Deletions.');
+        }
       }
     }
-    if (target === 'reported' && !fs.existsSync(c.workflow(root, c.reportName(state)))) problems.push('Write the final report first.');
+    if (target === 'reported' && !fs.existsSync(c.workflow(root, c.reportName(state)))) {
+      problems.push('Write ' + c.relative(root, c.workflow(root, c.reportName(state))) + ' before running PHASE set reported.');
+    }
     return problems;
   }
   return { root, state, config, governance, scope, security, bugfixProblem, budgetStatus, budgetProblem, reviewModel, phaseStart, ask, refactorSkip, lightReopen,

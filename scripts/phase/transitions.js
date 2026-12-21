@@ -35,7 +35,7 @@ function skipReason(ctx, phase) {
 }
 
 function save(ctx, snapshot = true) {
-  if (snapshot) c.saveSnapshot(ctx.root);
+  if (snapshot) c.saveSnapshot(ctx.root, undefined, ctx.config);
   c.writeState(ctx.root, ctx.state);
 }
 
@@ -70,18 +70,28 @@ function move(ctx, target, reason) {
 function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   const { root, state, governance } = ctx;
   const from = phaseIndex(state.phase), to = phaseIndex(target);
-  if (to < 0 || to === from) fail('Choose a different valid phase.');
-  if (method === 'set' && (unexpected.length || (flag && (flag !== '--force' || !reason?.trim())))) fail('Use set <phase> [--force "<reason>"].');
-  if (method === 'skip' && (to !== from + 1 || !optional.includes(target) || !governance.skippable.includes(target))) fail('Only the next optional phase can be skipped.');
-  if (method === 'skip' && (!flag?.trim() || reason !== undefined)) fail('A skip reason is required.');
-  if (method === 'skip' && target === 'refactor' && governance.refactor === 'always') fail('Refactor mode always forbids skipping.');
+  if (to < 0 || to === from) fail('Choose a valid phase different from the current one with PHASE set <phase>.');
+  if (method === 'set' && (unexpected.length || (flag && (flag !== '--force' || !reason?.trim())))) fail('Use PHASE set <phase> [--force "<reason>"].');
+  if (method === 'skip' && (to !== from + 1 || !optional.includes(target) || !governance.skippable.includes(target))) {
+    fail('Only the next optional phase can be skipped; use PHASE skip <phase> "<reason>" or advance with PHASE set <phase>.');
+  }
+  if (method === 'skip' && (!flag?.trim() || reason !== undefined)) fail('A skip reason is required; use PHASE skip <phase> "<reason>".');
+  if (method === 'skip' && target === 'refactor' && governance.refactor === 'always') {
+    fail('Refactor mode always forbids skipping; run PHASE set refactor to complete it normally.');
+  }
   if (method === 'skip' && target === 'clarify' && state.track !== 'fast' && governance.enforceActivity !== false &&
     !ctx.activeSince('agent', 'req-analyst', ctx.phaseStart()).length) fail('Run req-analyst before skipping clarify.');
-  if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs.');
+  if (target === 'scaffold' && !state.greenfield) fail('scaffold is only for green-field runs; use --greenfield when running PHASE init.');
   if (to < from) {
     const before = c.loadSnapshot(root);
-    const after = c.snapshot(root);
+    const after = c.snapshot(root, ctx.config);
     for (const rel of c.changedBetween(before, after)) {
+      if (!Object.hasOwn(after, rel) && fs.existsSync(path.join(root, rel)) &&
+          c.matchesAny(rel, ctx.config.ignoreUntracked || [], '') &&
+          c.git(root, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel]) === null) {
+        delete before[rel];
+        continue;
+      }
       if (!c.phaseAllows(state.phase, rel, { config: ctx.config })) continue;
       if (Object.hasOwn(after, rel)) before[rel] = after[rel];
       else delete before[rel];
@@ -103,7 +113,8 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   for (let i = from + 1; i < to; i++) {
     const intermediate = c.PHASES[i];
     const why = skipReason(ctx, intermediate);
-    if (!why) fail('Advance one step at a time; next required phase: ' + intermediate + ' (use skip when optional).');
+    if (!why) fail('Advance one step at a time; next required phase: ' + intermediate +
+      ' (run PHASE set ' + intermediate + ' or use skip when optional).');
     auto.push([intermediate, why]);
   }
   const problems = [...ctx.writeProblem()];
@@ -135,9 +146,9 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
 
 function track(ctx, [target, ...args]) {
   const { state } = ctx;
-  if (target !== 'standard' || args.length) fail('Use track standard.');
-  if (state.track !== 'bugfix') fail('track standard is only allowed from bugfix track.');
-  if (phaseIndex(state.phase) >= phaseIndex('final')) fail('track standard is only allowed before final.');
+  if (target !== 'standard' || args.length) fail('Use PHASE track standard.');
+  if (state.track !== 'bugfix') fail('track standard is only allowed from bugfix track; initialize with PHASE init --bugfix to use it.');
+  if (phaseIndex(state.phase) >= phaseIndex('final')) fail('track standard is only allowed before final; reopen to plan, then run PHASE track standard.');
   state.track = 'standard';
   log(state, state.phase, { track: 'standard' });
   if (phaseIndex(state.phase) > phaseIndex('plan')) return transition(ctx, 'set', ['plan']);

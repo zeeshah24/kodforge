@@ -49,10 +49,15 @@ function phaseAllows(phase, rel, extra = {}) {
   if (phase === 'docs') return /^(?:docs\/|README[^/]*$|known_issues\.md$|CLAUDE\.md$)/i.test(rel);
   return false;
 }
-function snapshot(root) {
+function nextAllowedPhase(phase, rel, config = defaults, greenfield = false) {
+  const index = lib.PHASES.indexOf(phase);
+  return lib.PHASES.slice(index + 1).find(next => (greenfield || next !== 'scaffold') && phaseAllows(next, rel, { config })) || null;
+}
+function snapshot(root, config = loadConfig(root)) {
   const status = git(root, ['status', '--porcelain=v1', '-z', '-uall', '--no-renames']);
   if (status === null) throw new Error('Could not read Git status.');
-  return Object.fromEntries(status.split('\0').filter(Boolean).map(entry => {
+  return Object.fromEntries(status.split('\0').filter(Boolean).filter(entry =>
+    !(entry.slice(0, 2) === '??' && matchesAny(entry.slice(3), config.ignoreUntracked || [], ''))).map(entry => {
     const rel = entry.slice(3);
     const file = path.join(root, rel);
     let stat;
@@ -65,12 +70,27 @@ function snapshot(root) {
     return [rel, hash.trim()];
   }));
 }
-const saveSnapshot = (root, value = snapshot(root)) => lib.writeJson(workflow(root, 'snapshot.json'), value);
+const saveSnapshot = (root, value, config = loadConfig(root)) =>
+  lib.writeJson(workflow(root, 'snapshot.json'), value || snapshot(root, config));
 const loadSnapshot = root => JSON.parse(fs.readFileSync(workflow(root, 'snapshot.json'), 'utf8'));
 const changedBetween = (before, after) => [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => before[key] !== after[key]).sort();
-const codeFingerprint = root => createHash('sha1').update(JSON.stringify(Object.entries(snapshot(root))
+function phaseExitPaths(root, state, config, before, after) {
+  const committedInFinal = state.phase === 'final' && state.finalHead !== git(root, ['rev-parse', 'HEAD'])?.trim();
+  return changedBetween(before, after).filter(rel => {
+    if (isWorkflow(rel) || rel === 'kodforge.config.json') return false;
+    if (!Object.hasOwn(after, rel) && fs.existsSync(path.join(root, rel)) &&
+        matchesAny(rel, config.ignoreUntracked || [], '') &&
+        git(root, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel]) === null) return false;
+    if (committedInFinal && !Object.hasOwn(after, rel)) {
+      const blob = git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim();
+      if (before[rel] === (blob || 'DELETED')) return false;
+    }
+    return !phaseAllows(state.phase, rel, { config });
+  });
+}
+const codeFingerprint = (root, config = loadConfig(root)) => createHash('sha1').update(JSON.stringify(Object.entries(snapshot(root, config))
   .filter(([rel]) => !isDocs(rel) && !isWorkflow(rel) && !/^\.claude\//i.test(rel)).sort())).digest('hex');
-function scopeFiles(root, base) {
+function scopeFiles(root, base, config = loadConfig(root)) {
   const tracked = git(root, ['diff', '--name-status', '--no-renames', '-z', base || 'HEAD', '--']);
   const untracked = git(root, ['ls-files', '--others', '--exclude-standard', '-z']);
   if (tracked === null || untracked === null) throw new Error('Could not compare working tree to ' + (base || 'HEAD'));
@@ -78,11 +98,12 @@ function scopeFiles(root, base) {
   const items = [];
   for (let i = 0; i < fields.length - 1; i += 2) items.push({ path: fields[i + 1], status: fields[i] });
   for (const rel of untracked.split('\0').filter(Boolean)) items.push({ path: rel, status: '?' });
-  return items.filter(item => !isWorkflow(item.path)).sort((a, b) => a.path.localeCompare(b.path));
+  return items.filter(item => !isWorkflow(item.path) &&
+    !(item.status === '?' && matchesAny(item.path, config.ignoreUntracked || [], '')))
+    .sort((a, b) => a.path.localeCompare(b.path));
 }
-function diffLines(root, base) {
-  const config = loadConfig(root);
-  return scopeFiles(root, base).reduce((count, { path: rel, status }) => {
+function diffLines(root, base, config = loadConfig(root)) {
+  return scopeFiles(root, base, config).reduce((count, { path: rel, status }) => {
     if (isTestPath(rel, config) || isDocs(rel) || isManifest(rel) || /^\.claude\//i.test(rel)) return count;
     if (status === '?') {
       const file = path.join(root, rel);
@@ -206,8 +227,8 @@ function lockEntries(text) {
   walk(lock.dependencies, '');
   return entries;
 }
-function lockfileViolations(root, re, approved) {
-  const files = snapshot(root);
+function lockfileViolations(root, re, approved, config = loadConfig(root)) {
+  const files = snapshot(root, config);
   const problems = [];
   for (const [rel, hash] of Object.entries(files)) {
     if (hash === 'DELETED' || !/(?:^|\/)(?:package-lock|npm-shrinkwrap)\.json$/.test(rel)) continue;
@@ -215,10 +236,12 @@ function lockfileViolations(root, re, approved) {
       const before = lockEntries(git(root, ['show', 'HEAD:' + rel]) || '{}');
       for (const [key, entry] of Object.entries(lockEntries(fs.readFileSync(path.join(root, rel), 'utf8')))) {
         if (!entry.resolved || (before[key]?.resolved === entry.resolved && before[key]?.version === entry.version)) continue;
-        if (!registryMatches(entry.resolved, re) && !packageApproved(entry.name, approved)) problems.push(rel + ': ' + entry.name + ' resolved outside the allowed registry');
+        if (!registryMatches(entry.resolved, re) && !packageApproved(entry.name, approved)) {
+          problems.push(rel + ': ' + entry.name + ' resolved outside the allowed registry; use an approved registry or ask the developer to update dependencyPolicy.');
+        }
       }
     } catch {
-      problems.push(rel + ': could not read npm lockfile');
+      problems.push(rel + ': could not read npm lockfile; restore a valid lockfile and rerun CHECK.');
     }
   }
   return problems;
@@ -262,7 +285,7 @@ function addedSkipMarkers(root, base, config = defaults) {
     return marker.test(text);
   });
   const hits = [];
-  for (const item of scopeFiles(root, base).filter(file => isTestPath(file.path, config))) {
+  for (const item of scopeFiles(root, base, config).filter(file => isTestPath(file.path, config))) {
     if (item.status === 'D') continue;
     if (item.status === '?') {
       const file = path.join(root, item.path);
@@ -387,7 +410,7 @@ function testHarness(root, state, config = defaults) {
 }
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
-  isManifest, protectedPath, phaseAllows, snapshot, saveSnapshot, loadSnapshot, changedBetween, codeFingerprint, scopeFiles,
+  isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
   diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementIds, askedSince,
   failureLine, failureSignature, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,

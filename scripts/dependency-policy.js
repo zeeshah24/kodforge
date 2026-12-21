@@ -109,7 +109,7 @@ function assess(command, policy, root, cwd) {
       ? spec.match(/^((?:@[\w.-]+\/)?[\w-][\w.-]*)(?:@([\w.*+~^<>=| -]+))?$/)
       : spec.match(/^([a-z0-9][a-z0-9_.-]*)(?:\[[\w,.-]+\])?(?:[<>=~!][\w.*+<>=~!;, -]*)?$/i);
     if (!match || /(?:^|@)(?:git|github|gitlab|bitbucket|http|file|link|workspace|npm):|(?:\.tgz|\.tar(?:\.gz)?|\.zip|\.whl|\.nupkg)$/i.test(spec)) {
-      return 'Direct URL, Git, path and archive dependencies are not allowed.';
+      return 'Direct URL, Git, path and archive dependencies are not allowed; use an approved named package or ask the developer to update dependencyPolicy.';
     }
     packages.push(match[1]);
   }
@@ -129,6 +129,6 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, activeRoot, state) => {
       if (problem) return deny(problem);
     }
   } catch (error) {
-    return deny('dependency policy error, denied for safety: ' + error.message);
+    return deny('dependency policy error, denied for safety: ' + error.message + '; ask the developer to review kodforge.config.json, then retry.');
   }
 }, { onError: 'deny' });

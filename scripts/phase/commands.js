@@ -12,7 +12,7 @@ function commands(ctx, [method, name, command, ...extra]) {
   const { state } = ctx;
   if (method === 'show') return output(state.commands);
   if (!['set', 'unset'].includes(method) || !c.commandNames.includes(name) || extra.length ||
-      (method === 'set' ? !command?.trim() : command !== undefined)) fail('Use commands show|set|unset <test|typecheck|build|lint> ["command"].');
+      (method === 'set' ? !command?.trim() : command !== undefined)) fail('Use PHASE commands show|set|unset <test|typecheck|build|lint> ["command"].');
   if (phaseIndex(state.phase) > phaseIndex('approved') && !(state.greenfield && state.phase === 'scaffold') && !ctx.ask()) {
     fail('Ask the developer before changing commands in this phase.');
   }
@@ -25,17 +25,17 @@ function commands(ctx, [method, name, command, ...extra]) {
 
 function reopen(ctx, [reason, ...args]) {
   const { root, state } = ctx;
-  if (!['final', 'reported'].includes(state.phase)) fail('Reopen is only allowed from final or reported.');
-  if (!reason?.trim() || reason.startsWith('--')) fail('A reopen reason is required.');
+  if (!['final', 'reported'].includes(state.phase)) fail('Reopen is only allowed from final or reported; finish the run through final before reopening.');
+  if (!reason?.trim() || reason.startsWith('--')) fail('A reopen reason is required; use PHASE reopen "<reason>".');
   let to = 'implement', light = false;
   while (args.length) {
     const option = args.shift();
     if (option === '--to') to = args.shift();
     else if (option === '--light') light = true;
-    else fail('Unknown option: ' + option);
+    else fail('Unknown option: ' + option + '. Use --to or --light.');
   }
-  if (!reopenTargets.includes(to)) fail('Reopen target must be implement, tests, plan or clarify.');
-  if (light && to !== 'implement') fail('--light is only allowed when reopening to implement.');
+  if (!reopenTargets.includes(to)) fail('Reopen target must be implement, tests, plan or clarify; choose one with --to.');
+  if (light && to !== 'implement') fail('--light is only allowed when reopening to implement; use --to implement or omit --light.');
   if (ctx.writeProblem().length) fail(ctx.writeProblem().join('\n'));
   state.reopens ||= [];
   const ts = now();
@@ -57,7 +57,7 @@ function dispatch([method, ...args]) {
   if (method === 'track') return track(ctx, args);
   if (method === 'reopen') return reopen(ctx, args);
   if (['set', 'skip'].includes(method)) return transition(ctx, method, args);
-  fail('Use init, story, commands, set, skip, reopen, track, scope or status.');
+  fail('Use PHASE init, story, commands, set, skip, reopen, track, scope or status.');
 }
 
 module.exports = { dispatch, commands, reopen };

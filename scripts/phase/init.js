@@ -9,8 +9,23 @@ const { context } = require('./gates');
 const { status } = require('./transitions');
 const { fail, output, now, log, storyKey } = require('./util');
 
+function ignoreWorkflow(root) {
+  if (c.git(root, ['check-ignore', '-q', '.kodforge/state.json']) !== null) return;
+  try {
+    const relative = c.git(root, ['rev-parse', '--git-path', 'info/exclude'])?.trim();
+    if (!relative) throw new Error('could not find Git exclude file');
+    const file = path.resolve(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const contents = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (contents.split(/\r?\n/).includes('.kodforge*')) return;
+    fs.appendFileSync(file, (contents && !contents.endsWith('\n') ? '\n' : '') + '.kodforge*\n');
+  } catch (error) {
+    process.stderr.write('kodforge: could not update Git exclude file: ' + (error.message || String(error)) + '\n');
+  }
+}
+
 function init([feature, ...args]) {
-  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: init <feature> [--story KEY] [--light] [--bugfix] [--greenfield]');
+  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: PHASE init <feature> [--story KEY] [--light] [--bugfix] [--greenfield]');
   let story = '';
   let light = false;
   let bugfix = false;
@@ -21,34 +36,36 @@ function init([feature, ...args]) {
     else if (option === '--bugfix') bugfix = true;
     else if (option === '--greenfield') greenfield = true;
     else if (option === '--story' && storyKey.test(args[0] || '')) story = args.shift().toUpperCase();
-    else if (option === '--story') fail('Invalid Jira story key.');
-    else fail('Unknown option: ' + option);
+    else if (option === '--story') fail('Invalid Jira story key; use --story with a key such as TEAM-42.');
+    else fail('Unknown option: ' + option + '. Use --story, --light, --bugfix or --greenfield.');
   }
-  if (light && bugfix) fail('--bugfix and --light cannot be used together.');
-  if (greenfield && bugfix) fail('--greenfield and --bugfix cannot be used together.');
+  if (light && bugfix) fail('--bugfix and --light cannot be used together; use only one.');
+  if (greenfield && bugfix) fail('--greenfield and --bugfix cannot be used together; use --greenfield without --bugfix.');
   const root = c.repoRoot(process.cwd());
-  if (!root) fail('Run inside an existing Git repository.');
+  if (!root) fail('Run PHASE init inside an existing Git repository.');
   let base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
   if (!base) {
-    if (!greenfield) fail('The repository has no commits. For a new project use --greenfield.');
+    if (!greenfield) fail('The repository has no commits. For a new project use PHASE init --greenfield.');
     const message = 'Initial commit (kodforge green-field)';
     const ignore = path.join(root, '.gitignore');
     let commit;
     if (!fs.existsSync(ignore)) {
       fs.writeFileSync(ignore, '.kodforge*\n');
       const added = spawnSync('git', ['add', '.gitignore'], { cwd: root, encoding: 'utf8' });
-      if (added.status !== 0) fail((added.stderr || added.stdout || added.error?.message || 'Could not stage .gitignore.').trim());
+      if (added.status !== 0) fail((added.stderr || added.stdout || added.error?.message || 'Could not stage .gitignore.').trim() +
+        ' Check Git staging permissions, then retry PHASE init --greenfield.');
       commit = spawnSync('git', ['commit', '-m', message, '--', '.gitignore'], { cwd: root, encoding: 'utf8' });
     } else {
       commit = spawnSync('git', ['commit', '--allow-empty', '--only', '-m', message], { cwd: root, encoding: 'utf8' });
     }
     if (commit.status !== 0) {
       const details = (commit.stderr || commit.stdout || commit.error?.message || '').trim();
-      fail((details ? details + '\n' : '') + 'Configure git user.name/user.email, then retry.');
+      fail((details ? details + '\n' : '') + 'Configure git user.name/user.email, then retry PHASE init.');
     }
     base = c.git(root, ['rev-parse', 'HEAD'])?.trim();
-    if (!base) fail('Could not read the new base commit.');
+    if (!base) fail('Could not read the new base commit; run git rev-parse HEAD to check the repository, then retry init.');
   }
+  ignoreWorkflow(root);
   const dir = c.workflow(root, '');
   let previous = null;
   let previousReadError = null;

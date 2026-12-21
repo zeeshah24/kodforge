@@ -239,6 +239,34 @@ test('green-field init with an existing ignore file creates an empty commit and 
   assert.equal(initialized.base, r.git('rev-parse', 'HEAD').trim());
 });
 
+test('brownfield init adds the workflow ignore rule once without touching gitignore', () => {
+  const r = repo();
+  put(r.cwd, '.gitignore', 'node_modules/\n');
+  r.git('add', '.gitignore');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'remove workflow ignore');
+  const fallbackExclude = path.join(r.cwd, '.git', 'global-exclude');
+  put(r.cwd, path.relative(r.cwd, fallbackExclude), '');
+  r.git('config', 'core.excludesFile', fallbackExclude);
+  const exclude = path.resolve(r.cwd, r.git('rev-parse', '--git-path', 'info/exclude').trim());
+  fs.rmSync(exclude, { force: true });
+  r.init();
+  const first = fs.readFileSync(exclude, 'utf8');
+  assert.equal(first.split(/\r?\n/).filter(line => line === '.kodforge*').length, 1);
+  assert.equal(fs.readFileSync(path.join(r.cwd, '.gitignore'), 'utf8'), 'node_modules/\n');
+  r.init();
+  const second = fs.readFileSync(exclude, 'utf8');
+  assert.equal(second.split(/\r?\n/).filter(line => line === '.kodforge*').length, 1);
+  assert.equal(second, first);
+});
+
+test('an existing gitignore workflow rule leaves info/exclude alone', () => {
+  const r = repo();
+  const exclude = path.resolve(r.cwd, r.git('rev-parse', '--git-path', 'info/exclude').trim());
+  const before = fs.readFileSync(exclude, 'utf8');
+  r.init();
+  assert.equal(fs.readFileSync(exclude, 'utf8'), before);
+});
+
 test('approval requires a human answer and refuses missing Consumers, test and baseline', () => {
   const r = repo();
   r.init(); r.enterPlan(); r.plan('| Thing that changes | Consumer path:line | What happens |\n| --- | --- | --- |');
@@ -260,7 +288,7 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   refused(r.phase('set', 'approved'), /filled ## Consumers/);
   r.plan();
   r.approve();
-  refused(r.phase('set', 'approved'), /Configure a test/);
+  refused(r.phase('set', 'approved'), /PHASE commands set test/);
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
   refused(r.phase('set', 'approved'), /baseline for test/);
   okay(r.check('--baseline'));
@@ -466,7 +494,7 @@ test('green-field scaffold rejects missing or failing test baselines, missing co
   otherCommand.advance('commands', 'set', 'test', 'node check-fixture.js');
   otherCommand.advance('commands', 'set', 'lint', 'node check-fixture.js');
   okay(otherCommand.check('test', '--baseline'));
-  refused(otherCommand.phase('set', 'tests'), /Record a baseline for lint/);
+  refused(otherCommand.phase('set', 'tests'), /Run CHECK --baseline to record a baseline for lint/);
 
   const oversized = emptyRepo();
   greenfieldScaffold(oversized);
@@ -474,7 +502,7 @@ test('green-field scaffold rejects missing or failing test baselines, missing co
   put(oversized.cwd, 'check-fixture.js', '');
   oversized.advance('commands', 'set', 'test', 'node check-fixture.js');
   okay(oversized.check('--baseline'));
-  refused(oversized.phase('set', 'tests'), /Scaffold allows at most 40 production lines \(now 41\); move feature code to implement/);
+  refused(oversized.phase('set', 'tests'), /Scaffold allows at most 40 production lines \(now 41\); keep scaffold code minimal and move feature changes to implement/);
 });
 
 test('run-tests refuses baselines outside green-field scaffold', () => {
@@ -647,6 +675,17 @@ test('test harness includes command files only when tracked', () => {
   r.git('add', 'report.json');
   r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track command file');
   assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
+});
+
+test('ignoreUntracked does not filter test harness paths or command runners', () => {
+  const r = repo();
+  put(r.cwd, 'build/.mocharc.json', '{}\n');
+  put(r.cwd, 'build/run-tests.mjs', 'console.log("test");\n');
+  const config = core.loadConfig(r.cwd);
+  const configFiles = core.testHarness(r.cwd, { commands: { test: 'node check-fixture.js' } }, config);
+  const commandFiles = core.testHarness(r.cwd, { commands: { test: 'node build/run-tests.mjs' } }, config);
+  assert.ok(Object.hasOwn(configFiles, 'build/.mocharc.json'));
+  assert.ok(Object.hasOwn(commandFiles, 'build/run-tests.mjs'));
 });
 
 test('test harness freezes files referenced by retained package scripts', () => {
@@ -853,10 +892,68 @@ test('final rejects stale verifier, new registry entry and unplanned deletion', 
 test('phase-exit snapshot detects shell source writes in tests and test edits in implement', () => {
   const r = repo();
   r.toTests(); put(r.cwd, 'app.js', 'module.exports = "shell write";\n');
-  refused(r.phase('set', 'implement'), /Forbidden phase-exit changes in tests: app.js/);
+  const refusal = r.phase('set', 'implement');
+  refused(refusal, /Forbidden phase-exit changes in tests: app.js/);
+  assert.match(refusal.stderr, /Undo only those changes \(check git diff <path>; delete new untracked files\)/);
+  assert.match(refusal.stderr, /add a glob to ignoreUntracked in kodforge\.config\.json/);
   const other = repo();
   other.toImplement(); put(other.cwd, 'tests/red.spec.js', '// changed while frozen');
   refused(other.phase('set', 'run'), /Forbidden phase-exit changes in implement: tests\/red.spec.js/);
+});
+
+test('adding an ignoreUntracked glob mid-phase does not look like deleting an existing output', () => {
+  const r = repo();
+  put(r.cwd, 'out/x.txt', 'generated output\n');
+  r.toTests();
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  const config = JSON.parse(fs.readFileSync(path.join(r.cwd, 'kodforge.config.json'), 'utf8'));
+  config.ignoreUntracked = ['out/**'];
+  put(r.cwd, 'kodforge.config.json', JSON.stringify(config));
+  okay(r.phase('set', 'implement'));
+});
+
+test('default ignoreUntracked keeps bin source visible', () => {
+  const r = repo();
+  put(r.cwd, 'bin/cli.js', 'module.exports = true;\n');
+  assert.equal(Object.hasOwn(core.snapshot(r.cwd), 'bin/cli.js'), true);
+});
+
+test('generated untracked coverage does not block the tests phase exit', () => {
+  const r = repo();
+  r.toTests();
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  put(r.cwd, 'coverage/lcov.info', 'coverage\n');
+  assert.ok(!core.scopeFiles(r.cwd, 'HEAD').some(item => item.path === 'coverage/lcov.info'));
+  r.advance('set', 'implement');
+});
+
+test('untracked source and modified tracked build output still block tests phase exit', () => {
+  const untracked = repo();
+  untracked.toTests();
+  put(untracked.cwd, 'tests/red.spec.js', '// red');
+  refused(untracked.check('test'), /AssertionError/);
+  put(untracked.cwd, 'src/new.js', 'module.exports = 1;\n');
+  refused(untracked.phase('set', 'implement'), /Forbidden phase-exit changes in tests: src\/new.js/);
+
+  const tracked = repo();
+  put(tracked.cwd, 'dist/app.js', 'old\n');
+  tracked.git('add', 'dist/app.js');
+  tracked.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track generated output');
+  tracked.toTests();
+  put(tracked.cwd, 'tests/red.spec.js', '// red');
+  refused(tracked.check('test'), /AssertionError/);
+  put(tracked.cwd, 'dist/app.js', 'new\n');
+  assert.ok(core.scopeFiles(tracked.cwd, 'HEAD').some(item => item.path === 'dist/app.js'));
+  refused(tracked.phase('set', 'implement'), /Forbidden phase-exit changes in tests: dist\/app.js/);
+});
+
+test('code fingerprint is stable when only generated coverage changes', () => {
+  const r = repo();
+  const before = core.codeFingerprint(r.cwd);
+  put(r.cwd, 'coverage/lcov.info', 'coverage\n');
+  assert.equal(core.codeFingerprint(r.cwd), before);
 });
 
 test('explicit skips require next optional phase, analyst evidence; always mode refuses refactor skip', () => {
@@ -902,7 +999,7 @@ test('force needs recent answer and records the problem/reason', () => {
   const state = r.advance('set', 'approved', '--force', 'developer exception');
   assert.equal(state.overrides[0].askedDeveloper, true);
   assert.equal(state.overrides[0].reason, 'developer exception');
-  assert.match(state.overrides[0].problem, /Configure a test/);
+  assert.match(state.overrides[0].problem, /PHASE commands set test/);
 });
 
 test('reopen restricts phase and target, versions report and archives finished runs', () => {
@@ -972,7 +1069,7 @@ test('bugfix track requires a baseline before tests', () => {
   const r = repo();
   r.init('--bugfix');
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
-  refused(r.phase('set', 'tests'), /Record a baseline for test/);
+  refused(r.phase('set', 'tests'), /Run CHECK --baseline to record a baseline for test/);
 });
 
 test('bugfix verification requires code review after entering review', () => {
@@ -1108,15 +1205,37 @@ test('active workflow protects root config edits while non-workflow edits remain
   const edit = r.hook('plan-gate', 'Write', { file_path: 'kodforge.config.json' });
   denied(edit);
   assert.match(JSON.parse(edit).hookSpecificOutput.permissionDecisionReason,
-    /ask the developer to change kodforge\.config\.json outside Claude/);
+    /kodforge\.config\.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue\./);
   const bash = r.hook('plan-gate', 'Bash', { command: 'echo {} > kodforge.config.json' });
   denied(bash);
   assert.match(JSON.parse(bash).hookSpecificOutput.permissionDecisionReason,
-    /ask the developer to change kodforge\.config\.json outside Claude/);
+    /kodforge\.config\.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue\./);
 
   const outside = repo();
   allowed(outside.hook('plan-gate', 'Write', { file_path: 'kodforge.config.json' }));
   allowed(outside.hook('plan-gate', 'Bash', { command: 'echo {} > kodforge.config.json' }));
+});
+
+test('plan-gate edit refusals name the file kind and next step', () => {
+  const production = repo();
+  production.toTests();
+  const productionReason = JSON.parse(production.hook('plan-gate', 'Edit', { file_path: 'app.js' }))
+    .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
+  assert.equal(productionReason, 'tests cannot write app.js (production code). It becomes writable in implement; finish tests and run PHASE set implement.');
+
+  const test = repo();
+  test.toImplement();
+  const testReason = JSON.parse(test.hook('plan-gate', 'Edit', { file_path: 'tests/red.spec.js' }))
+    .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
+  assert.equal(testReason, 'implement cannot write tests/red.spec.js (test file). Tests are frozen after the tests phase; if the test is wrong, return to tests with PHASE set tests and record a new failing run.');
+
+  const docs = repo();
+  docs.init(); docs.enterPlan(); docs.plan();
+  const docsReason = JSON.parse(docs.hook('plan-gate', 'Edit', { file_path: 'README.md' }))
+    .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
+  assert.equal(docsReason, 'plan cannot write README.md (docs). It becomes writable in implement; finish plan and run PHASE set implement.');
+  assert.equal(core.nextAllowedPhase('plan', 'README.md', core.loadConfig(docs.cwd)), 'implement');
+  assert.equal(core.nextAllowedPhase('plan', 'README.md', core.loadConfig(docs.cwd), true), 'scaffold');
 });
 
 test('review model uses sonnet for small diffs and opus for large or security changes', () => {
@@ -1371,6 +1490,40 @@ test('Bash evidence truncates long responses and retains head and tail', () => {
   assert.equal(entry.command, 'inspect');
   assert.match(entry.response, /^front[\s\S]*back$/);
   assert.equal(entry.response.length, 4003);
+});
+
+test('instant warnings are off by default and do not emit output', () => {
+  const r = repo();
+  r.init();
+  assert.equal(r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done'), '');
+  assert.equal(fs.existsSync(path.join(r.cwd, '.kodforge/warnings.json')), false);
+});
+
+test('instant warnings do not write state when the phase snapshot is unavailable', () => {
+  const r = repo({ instantWarnings: true });
+  r.init();
+  fs.rmSync(path.join(r.cwd, '.kodforge/snapshot.json'));
+  assert.equal(r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done'), '');
+  assert.equal(fs.existsSync(path.join(r.cwd, '.kodforge/warnings.json')), false);
+});
+
+test('instant warnings report each newly forbidden path once', () => {
+  const r = repo({ instantWarnings: true });
+  r.toTests();
+  put(r.cwd, 'src/x.js', 'module.exports = true;\n');
+  const warning = r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done');
+  const context = 'kodforge: tests does not allow changes to src/x.js; this will block the next PHASE set. ' +
+    'Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).';
+  assert.deepEqual(JSON.parse(warning), { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/warnings.json'), 'utf8')),
+    { phase: 'tests', paths: ['src/x.js'] });
+  assert.equal(r.hook('log-bash', 'Bash', { command: 'touch src/x.js' }, 'done'), '');
+
+  put(r.cwd, 'src/y.js', 'module.exports = false;\n');
+  const next = JSON.parse(r.hook('log-bash', 'PowerShell', { command: 'New-Item src/y.js' }, 'done'));
+  assert.match(next.hookSpecificOutput.additionalContext, /tests does not allow changes to src\/y\.js/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(r.cwd, '.kodforge/warnings.json'), 'utf8')),
+    { phase: 'tests', paths: ['src/x.js', 'src/y.js'] });
 });
 
 test('Jira fallback renders ADF, custom fields, comments and links; distinguishes 401 and 404', async () => {
