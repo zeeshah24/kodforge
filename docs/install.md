@@ -12,7 +12,7 @@ In Claude Code, add the marketplace directly from GitHub (no clone needed):
 /plugin marketplace add zeeshah24/kodforge
 ```
 
-Once v0.2.0 is published, use `/plugin marketplace add zeeshah24/kodforge#v0.2.0` to pin that release. To install from an existing local checkout instead:
+To pin a release, use `/plugin marketplace add zeeshah24/kodforge#v0.3.0`. To install from an existing local checkout instead:
 
 ```text
 /plugin marketplace add <path-to-kodforge-checkout>
