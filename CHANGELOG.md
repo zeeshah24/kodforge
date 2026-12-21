@@ -4,6 +4,10 @@ Notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Security
+
+- Red-test gates require new failure lines; newly added skip/only markers and post-freeze test setup changes are refused.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added

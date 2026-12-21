@@ -65,14 +65,21 @@ function context(root, state) {
     return rows;
   };
   const testCommand = () => state.commands.test ? 'test' : null;
-  function hasFailingTestRun() {
-    if (runSince(testCommand(), c.effectiveEnter(state, 'tests')).some(run => run.exitCode !== 0)) return true;
-    if (!state.commands.test) return false;
+  function failingTestRuns() {
+    const runs = runSince(testCommand(), c.effectiveEnter(state, 'tests'));
+    if (!state.commands.test) return runs;
     const switchEntry = state.history.findLast(entry => entry.track === 'standard');
-    if (!switchEntry) return false;
+    if (!switchEntry) return runs;
     const testsEntry = state.history.findLast(entry => entry.phase === 'tests' && entry.ts < switchEntry.ts);
-    return !!testsEntry && runSince('test', testsEntry.ts).some(run =>
-      run.phase === 'tests' && run.ts <= switchEntry.ts && run.exitCode !== 0);
+    if (testsEntry) runs.push(...runSince('test', testsEntry.ts).filter(run =>
+      run.phase === 'tests' && run.ts <= switchEntry.ts));
+    return runs.sort((a, b) => a.ts.localeCompare(b.ts));
+  }
+  const hasFailingTestRun = () => failingTestRuns().some(run => !c.redProblem(run, state.baseline.test));
+  function failingTestProblem() {
+    const runs = failingTestRuns();
+    return runs.length ? c.redProblem(runs.at(-1), state.baseline.test) || 'Record a failing test run in tests before implementation.'
+      : 'Record a failing test run in tests before implementation.';
   }
   const locks = () => config.dependencyPolicy.enabled ? c.lockfileViolations(root,
     new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm) : [];
@@ -139,7 +146,18 @@ function context(root, state) {
       }
     }
     if (target === 'implement' && !hasFailingTestRun()) {
-      problems.push('Record a failing test run in tests before implementation.');
+      problems.push(failingTestProblem());
+    }
+    if (['implement', 'final'].includes(target)) {
+      for (const marker of c.addedSkipMarkers(root, state.base, config)) {
+        problems.push('New skip/only marker in ' + marker.path + ':' + marker.line + ': ' +
+          marker.text.trim().slice(0, 80) + '. Remove it, or ask the developer and use --force with their reason.');
+      }
+    }
+    if (state.testHarness && ['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
+      const changed = c.changedBetween(state.testHarness.files, c.testHarness(root, state, config));
+      if (changed.length) problems.push('Test setup changed after tests were frozen: ' + changed.join(', ') +
+        '. Undo it, or return to tests (PHASE set tests) and record a new red run.');
     }
     if (['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
       const phase = ({ run: 'refactor', verify: 'review', final: 'docs' })[target] || 'implement';

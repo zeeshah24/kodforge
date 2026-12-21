@@ -112,6 +112,14 @@ function bugfixToImplement(r) {
   refused(r.check('test'), /AssertionError/);
   r.advance('set', 'implement');
 }
+function packageHarnessToImplement() {
+  const r = repo();
+  put(r.cwd, 'package.json', JSON.stringify({ scripts: { test: 'node check-fixture.js' }, dependencies: {} }) + '\n');
+  r.git('add', 'package.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'package harness');
+  r.toImplement();
+  return r;
+}
 function bugfixToReview(r) {
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   okay(r.check('test'));
@@ -150,6 +158,29 @@ test('repoRoot returns a native resolved path', () => {
   const r = repo();
   const root = core.repoRoot(r.cwd);
   assert.equal(root, path.resolve(root));
+});
+
+test('red requires a command failure with new failure lines', () => {
+  const baseline = { signature: ['Error: existing failure'] };
+  assert.match(core.redProblem({ exitCode: 127, signature: [], tail: '' }, baseline), /command could not start \(exit 127\)/);
+  assert.match(core.redProblem({ exitCode: 1, signature: [], tail: 'foo is not recognized as an internal or external command' }, baseline),
+    /command could not start \(exit 1\)/);
+  for (const tail of ['/bin/sh: 1: foo: not found', 'bash: foo: command not found', 'zsh: command not found: foo']) {
+    assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
+  }
+  for (const tail of [
+    './run-tests.sh: line 3: jest: command not found',
+    './run-tests.sh: 3: jest: not found',
+    'scripts/test: 3: jest: not found'
+  ]) assert.match(core.redProblem({ exitCode: 1, signature: [], tail }, baseline), /command could not start \(exit 1\)/);
+  assert.match(core.redProblem({ exitCode: 1, signature: ['Error: existing failure'], tail: '' }, baseline), /no new failure lines/);
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: new failure'], tail: '' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError: 404: user: not found'],
+    tail: 'AssertionError: 404: user: not found' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['AssertionError [ERR_ASSERTION]: not found'], tail: 'AssertionError [ERR_ASSERTION]: not found' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 1, signature: ['Error: user: not found'], tail: 'Error: user: not found' }, baseline), '');
+  assert.equal(core.redProblem({ exitCode: 0, signature: [], tail: '' }, baseline), 'test: passed; a red run must fail.');
+  assert.equal(core.newFailureLines({ signature: ['one', 'two'] }), 2);
 });
 
 test('linear navigation, backward moves, story keys and unfinished archive', () => {
@@ -418,10 +449,192 @@ test('red gate refuses no runs and passing runs, then allows real failure', () =
   refused(r.phase('set', 'scaffold'), /only for green-field runs/);
   refused(r.phase('set', 'implement'), /failing test run/);
   okay(r.check('test'));
-  refused(r.phase('set', 'implement'), /failing test run/);
+  refused(r.phase('set', 'implement'), /test: passed; a red run must fail/);
   put(r.cwd, 'tests/red.spec.js', '// red');
   refused(r.check('test'), /AssertionError/);
   r.advance('set', 'implement');
+});
+
+test('red gate refuses baseline-only failures and accepts an additional failure line', () => {
+  const r = repo();
+  r.toTests(true);
+  refused(r.check('test'), /baseline failure/);
+  refused(r.phase('set', 'implement'), /no new failure lines/);
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+});
+
+test('new skip markers are refused but pre-existing test markers are not', () => {
+  const r = repo();
+  r.toTests();
+  put(r.cwd, 'tests/red.spec.js', "it.skip('R1 x', () => {});\n// red\n");
+  refused(r.check('test'), /AssertionError/);
+  refused(r.phase('set', 'implement'), /New skip\/only marker in tests\/red\.spec\.js:\d+/);
+
+  const existing = repo();
+  put(existing.cwd, 'tests/preexisting.spec.js', "it.skip('old', () => {});\n");
+  existing.git('add', 'tests/preexisting.spec.js');
+  existing.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'pre-existing marker');
+  existing.toTests();
+  put(existing.cwd, 'tests/preexisting.spec.js', "it.skip('old', () => {});\n// unrelated changed line\n");
+  put(existing.cwd, 'tests/red.spec.js', '// red');
+  refused(existing.check('test'), /AssertionError/);
+  assert.equal(existing.advance('set', 'implement').phase, 'implement');
+});
+
+test('test harness freezes scripts and command files but permits dependency changes', () => {
+  const dependencies = packageHarnessToImplement();
+  const manifest = JSON.parse(fs.readFileSync(path.join(dependencies.cwd, 'package.json'), 'utf8'));
+  manifest.dependencies.extra = '1.0.0';
+  put(dependencies.cwd, 'package.json', JSON.stringify(manifest) + '\n');
+  put(dependencies.cwd, 'app.js', 'module.exports = true;\n');
+  okay(dependencies.check('test'));
+  assert.equal(dependencies.advance('set', 'run').phase, 'run');
+
+  const scripts = packageHarnessToImplement();
+  const changedScripts = JSON.parse(fs.readFileSync(path.join(scripts.cwd, 'package.json'), 'utf8'));
+  changedScripts.scripts.test = 'node -e "process.exit(0)"';
+  put(scripts.cwd, 'package.json', JSON.stringify(changedScripts) + '\n');
+  refused(scripts.phase('set', 'run'), /Test setup changed after tests were frozen: package\.json/);
+
+  const commandFile = packageHarnessToImplement();
+  put(commandFile.cwd, 'check-fixture.js', fs.readFileSync(path.join(commandFile.cwd, 'check-fixture.js'), 'utf8') + '\n// changed');
+  refused(commandFile.phase('set', 'run'), /Test setup changed after tests were frozen: check-fixture\.js/);
+});
+
+test('test harness includes npm lifecycle scripts for command-token scripts', () => {
+  const r = repo();
+  put(r.cwd, 'package.json', JSON.stringify({ scripts: {
+    check: 'node -e "process.exit(0)"',
+    precheck: 'node -e "process.exit(0)"',
+    postcheck: 'node -e "process.exit(0)"'
+  } }) + '\n');
+  r.git('add', 'package.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'custom npm scripts');
+  const state = { commands: { test: 'npm run check' } };
+  const before = core.testHarness(r.cwd, state);
+  const manifest = JSON.parse(fs.readFileSync(path.join(r.cwd, 'package.json'), 'utf8'));
+  manifest.scripts.precheck = 'node -e "process.exit(1)"';
+  put(r.cwd, 'package.json', JSON.stringify(manifest) + '\n');
+  assert.notEqual(core.testHarness(r.cwd, state)['package.json'], before['package.json']);
+});
+
+test('test harness ignores files named only by non-test commands', () => {
+  const r = repo();
+  put(r.cwd, 'src/index.ts', 'export const answer = 1;\n');
+  r.git('add', 'src/index.ts');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'lint target');
+  const state = { commands: { lint: 'eslint src/index.ts', test: 'node --test' } };
+  const before = core.testHarness(r.cwd, state);
+  assert.equal(Object.hasOwn(before, 'src/index.ts'), false);
+  put(r.cwd, 'src/index.ts', 'export const answer = 2;\n');
+  assert.deepEqual(core.testHarness(r.cwd, state), before);
+});
+
+test('test harness includes command files only when tracked', () => {
+  const r = repo();
+  put(r.cwd, 'report.json', '{"generated":true}\n');
+  const state = { commands: { test: 'node report.json' } };
+  assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), false);
+  r.git('add', 'report.json');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'track command file');
+  assert.equal(Object.hasOwn(core.testHarness(r.cwd, state), 'report.json'), true);
+});
+
+test('test harness freezes files referenced by retained package scripts', () => {
+  const root = repo();
+  put(root.cwd, 'package.json', JSON.stringify({ scripts: { test: 'node scripts/run-tests.js' } }) + '\n');
+  put(root.cwd, 'scripts/run-tests.js', [
+    "if (require('fs').existsSync('tests/red.spec.js') && !require('../app')) {",
+    "  console.error('AssertionError: new behavior');",
+    '  process.exitCode = 1;',
+    '}'
+  ].join('\n'));
+  root.git('add', 'package.json', 'scripts/run-tests.js');
+  root.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'package test runner');
+  root.init();
+  root.advance('commands', 'set', 'test', 'npm test');
+  okay(root.check('--baseline'));
+  root.enterPlan(); root.approve(); root.advance('set', 'approved'); root.advance('set', 'tests');
+  put(root.cwd, 'tests/red.spec.js', '// red');
+  refused(root.check('test'), /AssertionError/);
+  root.advance('set', 'implement');
+  put(root.cwd, 'scripts/run-tests.js',
+    fs.readFileSync(path.join(root.cwd, 'scripts/run-tests.js'), 'utf8') + '\n// changed');
+  refused(root.phase('set', 'run'), /Test setup changed after tests were frozen: scripts\/run-tests\.js/);
+
+  const nested = repo();
+  put(nested.cwd, 'packages/a/package.json', JSON.stringify({ scripts: { test: 'sh ./run.sh' } }) + '\n');
+  put(nested.cwd, 'packages/a/run.sh', 'exit 0\n');
+  nested.git('add', 'packages/a/package.json', 'packages/a/run.sh');
+  nested.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'nested package runner');
+  const state = { commands: { test: 'npm --prefix packages/a test' } };
+  const before = core.testHarness(nested.cwd, state);
+  assert.ok(Object.hasOwn(before, 'packages/a/run.sh'));
+  put(nested.cwd, 'packages/a/run.sh', 'exit 1\n');
+  assert.notEqual(core.testHarness(nested.cwd, state)['packages/a/run.sh'], before['packages/a/run.sh']);
+
+  const lintTarget = repo();
+  put(lintTarget.cwd, 'package.json', JSON.stringify({ scripts: {
+    test: 'node -e "process.exit(0)"',
+    lint: 'eslint src/index.js'
+  } }) + '\n');
+  put(lintTarget.cwd, 'src/index.js', 'module.exports = 1;\n');
+  lintTarget.git('add', 'package.json', 'src/index.js');
+  lintTarget.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'test and lint scripts');
+  const lintState = { commands: { lint: 'npm run lint', test: 'npm test' } };
+  const lintBefore = core.testHarness(lintTarget.cwd, lintState);
+  assert.equal(Object.hasOwn(lintBefore, 'src/index.js'), false);
+  put(lintTarget.cwd, 'src/index.js', 'module.exports = 2;\n');
+  assert.deepEqual(core.testHarness(lintTarget.cwd, lintState), lintBefore);
+});
+
+test('test harness freezes untracked runner files and remains stable when staged', () => {
+  const runnerToImplement = () => {
+    const r = repo();
+    put(r.cwd, 'scripts/run-tests.mjs', [
+      "import { existsSync, readFileSync } from 'node:fs';",
+      "if (existsSync('tests/red.spec.js') && !readFileSync('app.js', 'utf8').includes('module.exports = true')) {",
+      "  console.error('AssertionError: new behavior');",
+      '  process.exitCode = 1;',
+      '}'
+    ].join('\n'));
+    r.init();
+    r.advance('commands', 'set', 'test', 'node scripts/run-tests.mjs');
+    r.advance('commands', 'set', 'lint', 'node check-fixture.js lint');
+    okay(r.check('--baseline'));
+    r.enterPlan(); r.approve(); r.advance('set', 'approved'); r.advance('set', 'tests');
+    put(r.cwd, 'tests/red.spec.js', '// red');
+    refused(r.check('test'), /AssertionError/);
+    r.advance('set', 'implement');
+    return r;
+  };
+
+  const edited = runnerToImplement();
+  put(edited.cwd, 'scripts/run-tests.mjs',
+    fs.readFileSync(path.join(edited.cwd, 'scripts/run-tests.mjs'), 'utf8') + '\n// changed\n');
+  refused(edited.phase('set', 'run'), /Test setup changed after tests were frozen: scripts\/run-tests\.mjs/);
+
+  const staged = runnerToImplement();
+  const state = { commands: { test: 'node scripts/run-tests.mjs', lint: 'node check-fixture.js lint' } };
+  const before = core.testHarness(staged.cwd, state);
+  staged.git('add', 'scripts/run-tests.mjs');
+  assert.deepEqual(core.testHarness(staged.cwd, state), before);
+  put(staged.cwd, 'app.js', 'module.exports = true;\n');
+  okay(staged.check('test'));
+  assert.equal(staged.advance('set', 'run').phase, 'run');
+});
+
+test('test setup files are editable in tests but not plan', () => {
+  const tests = repo();
+  tests.toTests();
+  allowed(tests.hook('plan-gate', 'Edit', { file_path: 'package.json' }));
+
+  const plan = repo();
+  plan.init();
+  plan.enterPlan();
+  denied(plan.hook('plan-gate', 'Edit', { file_path: 'package.json' }));
 });
 
 test('run requires acceptable fresh test; same baseline accepted; new failure rejected', () => {
