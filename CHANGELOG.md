@@ -10,6 +10,10 @@ Notable user-facing changes are recorded here.
 - Approved plans and requirements are frozen; docs requires a current verifier answer, and final additionally requires every requirement done with no unresolved findings.
 - Init adds `.kodforge*` to Git's local exclude when needed; generated untracked output can be excluded, refusals give repair guidance, and optional instant warnings report forbidden shell changes.
 
+### Changed
+
+- README rewritten as a short quickstart; reference docs moved to docs/.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
