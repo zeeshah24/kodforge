@@ -1,0 +1,68 @@
+name: bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: Trials per task and arm
+        default: '1'
+      model:
+        description: Claude model
+        default: sonnet
+      budget:
+        description: USD budget per Claude session
+        default: '3'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check API key
+        env:
+          HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Add the ANTHROPIC_API_KEY repository secret"
+            exit 1
+          fi
+      - name: Configure Git identity
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+      - name: Install Claude Code
+        run: |
+          npm install -g @anthropic-ai/claude-code@latest
+          claude --version
+      - name: Run benchmark
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TRIALS: ${{ inputs.trials }}
+          MODEL: ${{ inputs.model }}
+          BUDGET: ${{ inputs.budget }}
+        run: node bench/run.js --trials "$TRIALS" --model "$MODEL" --budget "$BUDGET"
+      - name: Write report
+        if: always()
+        run: |
+          if [ -f bench-results/results.jsonl ]; then
+            { echo "## Kodforge benchmark"; echo; node bench/report.js bench-results/results.jsonl; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: bench-results/
+          if-no-files-found: warn
+          retention-days: 30

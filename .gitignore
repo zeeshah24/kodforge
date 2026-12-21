@@ -2,3 +2,4 @@
 .kodforge-*/
 node_modules/
 .claude/settings.local.json
+bench-results/

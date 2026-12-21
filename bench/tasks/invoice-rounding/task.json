@@ -1,0 +1,8 @@
+{
+  "title": "Brownfield bugfix: invoice rounding to cents",
+  "repo": "bench/tasks/invoice-rounding/repo",
+  "requirements": "docs/bugs/rounding.md",
+  "kodforgeFlags": "--bugfix",
+  "visible": "npm test",
+  "accept": "node --test .bench-hidden/acceptance.test.js"
+}
