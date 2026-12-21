@@ -1,13 +1,20 @@
 'use strict';
 
 const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
 const c = require('../core');
 const { estimateRun } = require('../cost');
 const { planPath } = require('./util');
 
-function hasPlanApproval(activity, startedAt) {
+function planApproval(activity, startedAt) {
   return activity.findLast(item => item.kind === 'ask' && item.phase === 'plan' && item.ts >= startedAt &&
-    typeof item.approval === 'boolean')?.approval === true;
+    typeof item.approval === 'boolean');
+}
+function hasPlanApproval(activity, startedAt, hashes) {
+  const approval = planApproval(activity, startedAt);
+  return approval?.approval === true && approval.planHash === hashes?.planHash &&
+    approval.requirementsHash === hashes?.requirementsHash;
 }
 
 function context(root, state) {
@@ -106,22 +113,41 @@ function context(root, state) {
     });
     return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ')] : [];
   }
-  const approvals = () => hasPlanApproval(activity(), phaseStart());
+  const currentPlanApproval = () => planApproval(activity(), phaseStart());
+  const approvals = () => hasPlanApproval(activity(), phaseStart(), c.approvalHashes(root, state));
+  const approvalProblem = () => currentPlanApproval()?.approval === true
+    ? 'The plan or requirements changed after the developer approved them; ask for approval again.'
+    : 'Developer plan approval is not recorded.';
+  function approvedPlanProblems(target) {
+    if (!state.approvedPlan || c.PHASES.indexOf(target) <= c.PHASES.indexOf('approved')) return [];
+    const requirementsRel = c.relative(root, c.workflow(root, 'requirements.md'));
+    const problems = [];
+    for (const [rel, expected] of Object.entries(state.approvedPlan.hashes || {})) {
+      const file = path.join(root, rel);
+      const actual = fs.existsSync(file) ? createHash('sha1').update(fs.readFileSync(file)).digest('hex') : 'MISSING';
+      if (actual === expected) continue;
+      const name = rel === requirementsRel ? 'requirements' : 'plan';
+      problems.push('Approved ' + name + ' changed after approval (' + rel +
+        '). Restore it from .kodforge/approved/, or return to plan (PHASE set plan) and get the developer\'s approval again.');
+    }
+    return problems;
+  }
   function problemFor(target) {
     const problems = [];
     const enforced = governance.enforceActivity !== false && !lightReopen();
     const sinceImplement = c.effectiveEnter(state, 'implement');
+    problems.push(...approvedPlanProblems(target));
     if (target === 'approved') {
       if (state.track === 'bugfix') {
         if (!state.commands.test) problems.push('Configure a test command.');
         if (!state.baseline.test) problems.push('Record a baseline for test.');
       } else if (state.greenfield) {
-        if (enforced && !approvals()) problems.push('Developer plan approval is not recorded.');
+        if (enforced && !approvals()) problems.push(approvalProblem());
         const stack = section(plan(), 'Stack and structure')
           .replace(/^Green-field: language\/framework, test runner, directory layout and the files scaffold creates\. Existing repositories: n\/a\.\s*$/im, '');
         if (stack.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Stack and structure section.');
       } else {
-        if (enforced && !approvals()) problems.push('Developer plan approval is not recorded.');
+        if (enforced && !approvals()) problems.push(approvalProblem());
         const consumers = section(plan(), 'Consumers').split('\n').filter(line =>
           !/^\s*\|?\s*Thing that changes\s*\|/i.test(line)).join('');
         if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section.');
@@ -175,6 +201,23 @@ function context(root, state) {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
       else if (verifier.fingerprint !== c.codeFingerprint(root)) problems.push('Code changed after requirements-verifier; rerun it.');
+      else if (verifier.verificationError || !verifier.verification) {
+        const reason = verifier.verificationError || 'missing block';
+        problems.push('requirements-verifier answer has no valid kodforge-verification block (' + reason + '); rerun it.');
+      } else if (target === 'final') {
+        const requirements = verifier.verification.requirements || {};
+        for (const id of c.requirementIds(root)) {
+          if (!Object.hasOwn(requirements, id)) {
+            problems.push(id + ' is missing from the requirements-verifier answer; rerun it.');
+          } else if (requirements[id] !== 'done') {
+            problems.push(id + ' is ' + requirements[id] +
+              ' per requirements-verifier. Finish it and rerun the verifier, or return to plan to descope it with developer approval.');
+          }
+        }
+        for (const item of verifier.verification.unresolved || []) {
+          problems.push('Unresolved per requirements-verifier: ' + item.slice(0, 120));
+        }
+      }
     }
     if (['review', 'final'].includes(target)) problems.push(...locks());
     if (target === 'final') {

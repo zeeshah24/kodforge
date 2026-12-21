@@ -21,7 +21,7 @@ const mutators = /^(?:tee|mv|cp|rm|rename|install|truncate|touch|dd|ln|del|erase
 const evaluators = /^(?:node|python[23]?(?:\.\d+)?|perl|ruby|php|pwsh|powershell)$/i;
 function mentionsProtected(text) {
   const normal = text.replace(/\\\\/g, '\\').replace(/\\/g, '/');
-  return /(?:^|[\/\s"'=:])(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl)(?=$|[\/\s"',;)])/i.test(normal)
+  return /(?:^|[\/\s"'=:])(?:state\.json|snapshot\.json|(?:activity|test-runs|run-log|gate-log)\.jsonl|approved\/(?:plan|requirements)\.md)(?=$|[\/\s"',;)])/i.test(normal)
     || /(?:^|[\/\s"'=:])\.claude\/(?:settings[^/\s"']*\.json|hooks(?:\/|$|[\s"']))/i.test(normal);
 }
 function mentionsRootConfig(text) {
@@ -43,6 +43,14 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
   if (!isShell(tool)) {
     const file = input.file_path || input.notebook_path;
     const paths = file ? editPath(root, cwd, file) : [];
+    const normalize = rel => String(rel).replace(/\\/g, '/').toLowerCase();
+    const frozenPlan = normalize(state.approvedPlan?.plan || '');
+    const frozenRequirements = normalize(c.relative(root, c.workflow(root, 'requirements.md')));
+    if (['Edit', 'Write', 'NotebookEdit'].includes(tool) && state.approvedPlan &&
+        c.PHASES.indexOf(phase) > c.PHASES.indexOf('approved') &&
+        paths.some(rel => [frozenPlan, frozenRequirements].includes(normalize(rel)))) {
+      return deny(phase + ': the approved plan and requirements are frozen; return to plan (PHASE set plan) to change them and get approval again.');
+    }
     if (paths.some(rel => rel.toLowerCase() === 'kodforge.config.json')) {
       return deny('ask the developer to change kodforge.config.json outside Claude');
     }

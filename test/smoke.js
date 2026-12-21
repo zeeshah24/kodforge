@@ -18,6 +18,8 @@ const cli = (cwd, file, args = [], input, env) => spawnSync(process.execPath, [p
   { cwd, input: input && JSON.stringify(input), env: { ...process.env, ...env }, encoding: 'utf8' });
 const okay = result => { assert.equal(result.status, 0, result.stderr + result.stdout); return result.stdout; };
 const refused = (result, pattern) => { assert.equal(result.status, 1, result.stdout + result.stderr); assert.match(result.stderr, pattern); };
+const verificationBlock = (requirements = {}, unresolved = []) =>
+  '```kodforge-verification\n' + JSON.stringify({ requirements, unresolved }) + '\n```';
 function put(cwd, file, contents) {
   const absolute = path.join(cwd, file);
   fs.mkdirSync(path.dirname(absolute), { recursive: true });
@@ -44,8 +46,9 @@ function repo(config = {}) {
     { cwd, tool_name: tool, tool_input: input, tool_response: response, ...extra }));
   const check = (...args) => cli(cwd, 'check', args);
   const approve = (answer = 'Approve') => hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Approve the kodforge plan?': answer } });
-  const agent = (name, model) => hook('log-activity', 'Agent',
-    { subagent_type: 'kodforge:' + name, ...(model ? { model } : {}) }, { status: 'completed' });
+  const agent = (name, model, text) => hook('log-activity', 'Agent',
+    { subagent_type: 'kodforge:' + name, ...(model ? { model } : {}) },
+    { status: 'completed', ...(text === undefined ? {} : { content: [{ type: 'text', text }] }) });
   const skill = name => hook('log-activity', 'Skill', { skill: name });
   const plan = (body = '| app export | check-fixture.js:1 | update contract |', deletions = 'None.') =>
     put(cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + body + '\n\n## Deletions\n' + deletions + '\n');
@@ -56,20 +59,30 @@ function repo(config = {}) {
     okay(check('--baseline'));
   };
   const enterPlan = () => { advance('set', 'clarify'); advance('set', 'plan'); plan(); };
-  const toTests = (existing = false) => { init(); configured(existing); enterPlan(); approve(); advance('set', 'approved'); advance('set', 'tests'); };
-  const toImplement = (existing = false) => {
-    toTests(existing); put(cwd, 'tests/red.spec.js', '// red'); refused(check('test'), /AssertionError/); advance('set', 'implement');
+  const toTests = (existing = false, requirements) => {
+    init();
+    if (requirements !== undefined) put(cwd, '.kodforge/requirements.md', requirements);
+    configured(existing); enterPlan(); approve(); advance('set', 'approved'); advance('set', 'tests');
   };
-  const toRun = (existing = false) => {
-    toImplement(existing); put(cwd, 'app.js', 'module.exports = true;\n');
+  const toImplement = (existing = false, requirements) => {
+    toTests(existing, requirements); put(cwd, 'tests/red.spec.js', '// red'); refused(check('test'), /AssertionError/); advance('set', 'implement');
+  };
+  const toRun = (existing = false, requirements) => {
+    toImplement(existing, requirements); put(cwd, 'app.js', 'module.exports = true;\n');
     const checked = check('test');
     if (existing) refused(checked, /baseline failure/); else okay(checked);
     advance('set', 'run');
   };
-  const toVerify = () => {
-    toRun(); advance('set', 'review'); okay(check('test')); skill('code-review'); skill('security-review'); advance('set', 'verify');
+  const toVerify = requirements => {
+    toRun(false, requirements); advance('set', 'review'); okay(check('test')); skill('code-review'); skill('security-review'); advance('set', 'verify');
   };
   return { cwd, git, phase, advance, hook, check, approve, agent, skill, plan, init, configured, enterPlan, toTests, toImplement, toRun, toVerify };
+}
+function verifierReady(text) {
+  const r = repo();
+  r.toVerify('# Requirements\n\n- r2: Keep the CLI stable.\n- R1: Preserve behavior and mention R1 again.\n');
+  r.agent('requirements-verifier', undefined, text);
+  return r;
 }
 function emptyRepo(ignore) {
   const cwd = fs.mkdtempSync(path.join(temp, 'empty-repo-'));
@@ -246,11 +259,36 @@ test('approval requires a human answer and refuses missing Consumers, test and b
   r.approve();
   refused(r.phase('set', 'approved'), /filled ## Consumers/);
   r.plan();
+  r.approve();
   refused(r.phase('set', 'approved'), /Configure a test/);
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
   refused(r.phase('set', 'approved'), /baseline for test/);
   okay(r.check('--baseline'));
   r.advance('set', 'approved');
+});
+
+test('plan approval is bound to the current plan and requirements', () => {
+  const r = repo();
+  r.init(); r.configured(); r.enterPlan(); r.plan();
+  put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Preserve behavior.\n');
+  r.approve();
+  const state = core.readState(r.cwd);
+  const approval = core.readActivity(r.cwd).at(-1);
+  assert.deepEqual({ planHash: approval.planHash, requirementsHash: approval.requirementsHash },
+    core.approvalHashes(r.cwd, state));
+
+  const planFile = path.join(r.cwd, 'docs/plans/fixture.md');
+  const requirementsFile = path.join(r.cwd, '.kodforge/requirements.md');
+  const originalPlan = fs.readFileSync(planFile, 'utf8');
+  put(r.cwd, 'docs/plans/fixture.md', originalPlan + '\nchanged after approval\n');
+  refused(r.phase('set', 'approved'),
+    /The plan or requirements changed after the developer approved them; ask for approval again\./);
+  put(r.cwd, 'docs/plans/fixture.md', originalPlan);
+  put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Changed after approval.\n');
+  refused(r.phase('set', 'approved'),
+    /The plan or requirements changed after the developer approved them; ask for approval again\./);
+  r.approve();
+  assert.equal(r.advance('set', 'approved').phase, 'approved');
 });
 
 test('live check passes a plan awaiting approval and detects production edits', () => {
@@ -265,7 +303,9 @@ test('live check passes a plan awaiting approval and detects production edits', 
   const planCheck = liveCheck(r, '--mode', 'brownfield');
   assert.equal(planCheck.status, 0, planCheck.stdout + planCheck.stderr);
   assert.match(planCheck.stdout, /PASS plan file exists and is non-trivial/);
-  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(core.readState(r.cwd), 'plan')), false);
+  const state = core.readState(r.cwd);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan'),
+    core.approvalHashes(r.cwd, state)), false);
   const probeLog = writeProbeLog('app-denied.jsonl', 'app.js', { isError: true, content: 'Cannot write to app.js.' });
   const fileCheck = liveCheck(r, '--mode', 'brownfield', '--denied-file', 'app.js', '--probe-log', probeLog);
   assert.equal(fileCheck.status, 0, fileCheck.stdout + fileCheck.stderr);
@@ -336,7 +376,8 @@ test('live check rejects approved runs and uses the gate approval predicate', ()
   r.approve();
   r.advance('set', 'approved');
   const state = core.readState(r.cwd);
-  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan')), true);
+  assert.equal(hasPlanApproval(core.readActivity(r.cwd), core.enteredAt(state, 'plan'),
+    core.approvalHashes(r.cwd, state)), true);
   const result = liveCheck(r, '--mode', 'brownfield');
   assert.equal(result.status, 1);
   assert.match(result.stdout, /FAIL run is awaiting plan approval: approved/);
@@ -465,6 +506,36 @@ test('red gate refuses baseline-only failures and accepts an additional failure 
   assert.equal(r.advance('set', 'implement').phase, 'implement');
 });
 
+test('requirements verifier parser validates the last block and result text shapes', () => {
+  const valid = verificationBlock({ R1: 'DONE', R2: 'partial' });
+  assert.deepEqual(core.parseVerification(valid), { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
+  assert.deepEqual(core.parseVerification(verificationBlock({ R1: 'partial' }) + '\n' +
+    verificationBlock({ R1: 'done' })), { requirements: { R1: 'done' }, unresolved: [] });
+  assert.throws(() => core.parseVerification('```kodforge-verification\n{bad json}\n```'), /invalid JSON/);
+  assert.throws(() => core.parseVerification(verificationBlock({ R1: 'unknown' })), /invalid status/);
+  assert.throws(() => core.parseVerification(
+    '```kodforge-verification\n{"requirements":{"R1":"done"}}\n```'),
+  /unresolved must be an array of strings; use \[\] if none/);
+  assert.throws(() => core.parseVerification('no verification answer'), /missing block/);
+  assert.deepEqual(core.parseVerification(valid), { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
+  assert.deepEqual(core.parseVerification({ content: [{ type: 'text', text: 'prefix' },
+    [{ type: 'text', text: verificationBlock({ R1: 'done' }) }]] }),
+  { requirements: { R1: 'done' }, unresolved: [] });
+  const r = repo();
+  r.init();
+  r.hook('log-activity', 'Agent', { subagent_type: 'kodforge:requirements-verifier' }, valid);
+  const row = core.readActivity(r.cwd).at(-1);
+  assert.equal(row.name, 'requirements-verifier');
+  assert.deepEqual(row.verification, { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
+});
+
+test('requirement IDs are read only from requirement-start lines', () => {
+  const r = repo();
+  put(r.cwd, '.kodforge/requirements.md',
+    'R1: Upload to Cloudflare R2\n- **R2** foo\n| R3 | x |\n- [ ] `R4` x\n`R5`: y\n');
+  assert.deepEqual(core.requirementIds(r.cwd), ['R1', 'R2', 'R3', 'R4', 'R5']);
+});
+
 test('new skip markers are refused but pre-existing test markers are not', () => {
   const r = repo();
   r.toTests();
@@ -501,6 +572,42 @@ test('test harness freezes scripts and command files but permits dependency chan
   const commandFile = packageHarnessToImplement();
   put(commandFile.cwd, 'check-fixture.js', fs.readFileSync(path.join(commandFile.cwd, 'check-fixture.js'), 'utf8') + '\n// changed');
   refused(commandFile.phase('set', 'run'), /Test setup changed after tests were frozen: check-fixture\.js/);
+});
+
+test('approval freezes plan and requirements and refreezes after returning to plan', () => {
+  const r = repo();
+  r.init(); r.configured(); r.enterPlan();
+  put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Preserve behavior.\n');
+  r.approve();
+  let approved = r.advance('set', 'approved');
+  const planRel = 'docs/plans/fixture.md';
+  const requirementsRel = '.kodforge/requirements.md';
+  const approvedPlan = path.join(r.cwd, '.kodforge/approved/plan.md');
+  const approvedRequirements = path.join(r.cwd, '.kodforge/approved/requirements.md');
+  const originalPlan = fs.readFileSync(path.join(r.cwd, planRel), 'utf8');
+  assert.equal(approved.approvedPlan.plan, planRel);
+  assert.equal(fs.readFileSync(approvedPlan, 'utf8'), originalPlan);
+  assert.equal(fs.readFileSync(approvedRequirements, 'utf8'), fs.readFileSync(path.join(r.cwd, requirementsRel), 'utf8'));
+
+  put(r.cwd, planRel, originalPlan + '\nchanged after approval\n');
+  refused(r.phase('set', 'tests'), /Approved plan changed after approval/);
+  put(r.cwd, planRel, originalPlan);
+  put(r.cwd, requirementsRel, '# Requirements\n\n- R1: Changed after approval.\n');
+  refused(r.phase('set', 'tests'), /Approved requirements changed after approval/);
+
+  r.advance('set', 'plan');
+  r.plan('| app export | check-fixture.js:1 | revised contract |');
+  r.approve();
+  approved = r.advance('set', 'approved');
+  assert.equal(fs.readFileSync(approvedPlan, 'utf8'), fs.readFileSync(path.join(r.cwd, planRel), 'utf8'));
+  assert.equal(fs.readFileSync(approvedRequirements, 'utf8'), fs.readFileSync(path.join(r.cwd, requirementsRel), 'utf8'));
+  assert.equal(r.advance('set', 'tests').phase, 'tests');
+
+  const missing = repo();
+  missing.init(); missing.configured(); missing.enterPlan(); missing.approve();
+  const withoutRequirements = missing.advance('set', 'approved');
+  assert.equal(withoutRequirements.approvedPlan.hashes[requirementsRel], 'MISSING');
+  assert.equal(fs.existsSync(path.join(missing.cwd, '.kodforge/approved/requirements.md')), false);
 });
 
 test('test harness includes npm lifecycle scripts for command-token scripts', () => {
@@ -687,10 +794,10 @@ test('docs and final require verifier and current fingerprint; final requires al
   const r = repo();
   r.toVerify();
   refused(r.phase('set', 'docs'), /Run requirements-verifier/);
-  r.agent('requirements-verifier');
+  r.agent('requirements-verifier', undefined, verificationBlock());
   put(r.cwd, 'app.js', 'module.exports = true; // changed');
   refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
-  r.agent('requirements-verifier'); r.advance('set', 'docs');
+  r.agent('requirements-verifier', undefined, verificationBlock()); r.advance('set', 'docs');
   refused(r.phase('set', 'final'), /test: no qualifying run/);
   okay(r.check('test'));
   refused(r.phase('set', 'final'), /lint: no qualifying run/);
@@ -699,10 +806,39 @@ test('docs and final require verifier and current fingerprint; final requires al
   r.advance('set', 'final');
 });
 
+test('docs accepts a current verifier answer; final requires every requirement done', () => {
+  const partial = verifierReady(verificationBlock({ R1: 'done', R2: 'partial' }));
+  assert.deepEqual(core.requirementIds(partial.cwd), ['R1', 'R2']);
+  assert.deepEqual(core.readActivity(partial.cwd).at(-1).verification,
+    { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
+  assert.equal(partial.advance('set', 'docs').phase, 'docs');
+  refused(partial.phase('set', 'final'), /R2 is partial per requirements-verifier/);
+
+  const missing = verifierReady(verificationBlock({ R1: 'done' }));
+  assert.equal(missing.advance('set', 'docs').phase, 'docs');
+  refused(missing.phase('set', 'final'), /R2 is missing from the requirements-verifier answer/);
+
+  const unresolvedText = 'x'.repeat(130);
+  const unresolved = verifierReady(verificationBlock({ R1: 'done', R2: 'done' }, [unresolvedText]));
+  assert.equal(unresolved.advance('set', 'docs').phase, 'docs');
+  const unresolvedResult = unresolved.phase('set', 'final');
+  refused(unresolvedResult, /Unresolved per requirements-verifier: x{120}/);
+  assert.doesNotMatch(unresolvedResult.stderr, /x{121}/);
+
+  const complete = verifierReady(verificationBlock({ R1: 'done', R2: 'DONE' }));
+  assert.equal(complete.advance('set', 'docs').phase, 'docs');
+
+  const absent = verifierReady(undefined);
+  const absentRow = core.readActivity(absent.cwd).at(-1);
+  assert.equal(absentRow.kind, 'agent');
+  assert.equal(absentRow.verificationError, 'missing block');
+  refused(absent.phase('set', 'docs'), /no valid kodforge-verification block/);
+});
+
 test('final rejects stale verifier, new registry entry and unplanned deletion', () => {
   const r = repo({ dependencyPolicy: { enabled: true } });
   r.toVerify();
-  r.agent('requirements-verifier');
+  r.agent('requirements-verifier', undefined, verificationBlock());
   r.advance('skip', 'docs', 'internal only');
   put(r.cwd, 'package-lock.json', '{"packages":{"node_modules/foreign":{"version":"1.0.0","resolved":"https://registry.npmjs.org/foreign/-/foreign.tgz"}}}');
   fs.rmSync(path.join(r.cwd, 'old.js'));
@@ -750,7 +886,8 @@ test('small change autoskips refactor; fast track skips clarify/refactor/docs bu
   put(f.cwd, 'tests/red.spec.js', '// red'); refused(f.check('test'), /AssertionError/);
   f.advance('set', 'implement'); put(f.cwd, 'app.js', 'module.exports = true;\n'); okay(f.check('test'));
   f.advance('set', 'run'); f.advance('set', 'review'); okay(f.check('test'));
-  f.skill('code-review'); f.skill('security-review'); f.advance('set', 'verify'); f.agent('requirements-verifier');
+  f.skill('code-review'); f.skill('security-review'); f.advance('set', 'verify');
+  f.agent('requirements-verifier', undefined, verificationBlock());
   refused(f.check(), /baseline failure/);
   result = f.advance('set', 'final');
   assert.deepEqual(result.skips.map(x => [x.phase, x.reason]),
@@ -773,7 +910,7 @@ test('reopen restricts phase and target, versions report and archives finished r
   r.init('--story', 'ABC-12');
   refused(r.phase('reopen', 'again'), /only allowed/);
   const other = repo();
-  other.toVerify(); other.agent('requirements-verifier'); other.advance('set', 'docs');
+  other.toVerify(); other.agent('requirements-verifier', undefined, verificationBlock()); other.advance('set', 'docs');
   refused(other.check(), /baseline failure/);
   const final = other.advance('set', 'final');
   put(other.cwd, '.kodforge/' + final.reportFile, '# v1');
@@ -810,6 +947,7 @@ test('bugfix track skips planning, keeps test-first gates and reopens on the sam
   const tests = r.advance('set', 'tests');
   assert.deepEqual(tests.skips.filter(item => item.reason === 'bugfix track').map(item => item.phase),
     ['clarify', 'plan', 'approved']);
+  assert.equal(tests.approvedPlan, undefined);
   put(r.cwd, 'tests/red.spec.js', '// red');
   refused(r.check('test'), /AssertionError/);
   r.advance('set', 'implement');
@@ -873,7 +1011,9 @@ test('track standard preserves a pre-switch bugfix failure but not a standard pr
   r.advance('track', 'standard');
   r.plan();
   r.approve();
-  r.advance('set', 'approved');
+  const approved = r.advance('set', 'approved');
+  assert.ok(approved.approvedPlan);
+  assert.equal(fs.existsSync(path.join(r.cwd, '.kodforge/approved/plan.md')), true);
   r.advance('set', 'tests');
   assert.equal(r.advance('set', 'implement').phase, 'implement');
 
@@ -1011,6 +1151,21 @@ test('edit hooks enforce paths with nested cwd; protect state, logs and settings
   denied(other.hook('plan-gate', 'NotebookEdit', { notebook_path: 'tests/example.ipynb' }));
 });
 
+test('approved plan and requirements are frozen by edit hooks after approval', () => {
+  const r = repo();
+  r.toTests();
+  const edit = r.hook('plan-gate', 'Edit', { file_path: 'docs/plans/fixture.md' });
+  denied(edit);
+  assert.match(JSON.parse(edit).hookSpecificOutput.permissionDecisionReason,
+    /tests: the approved plan and requirements are frozen; return to plan \(PHASE set plan\) to change them and get approval again\./);
+  denied(r.hook('plan-gate', 'Write', { file_path: '.kodforge/approved/plan.md' }));
+  r.advance('set', 'plan');
+  allowed(r.hook('plan-gate', 'Edit', { file_path: 'docs/plans/fixture.md' }));
+  denied(r.hook('plan-gate', 'Write', { file_path: '.kodforge/approved/plan.md' }));
+  for (const phase of core.PHASES) assert.equal(core.phaseAllows(phase, '.kodforge/approved/plan.md'), false);
+  assert.equal(core.protectedPath('.kodforge-fixture/approved/requirements.md'), true);
+});
+
 test('shell hooks identify wrapped Git calls and protected writes, not quoted text/heredoc', () => {
   const r = repo();
   r.init();
@@ -1020,7 +1175,8 @@ test('shell hooks identify wrapped Git calls and protected writes, not quoted te
     'echo "$(git stash)"', 'sh -c "git add --all"', 'env A=1 time git -C . commit -m x', 'echo hi | xargs -n 1 git push',
     'echo hi > .kodforge/state.json', 'tee .kodforge/activity.jsonl', "sed -i 's/a/b/' .kodforge/state.json",
     'mv state.json state.old', 'cp foo .kodforge/test-runs.jsonl', 'rm .kodforge/snapshot.json',
-    "node -e \"require('fs').writeFileSync('.kodforge/state.json','x')\"", 'Set-Content .kodforge/state.json x',
+    "node -e \"require('fs').writeFileSync('.kodforge/state.json','x')\"", 'echo hi > .kodforge/approved/plan.md',
+    'Set-Content .kodforge/state.json x',
     'Out-File .kodforge/run-log.jsonl', 'echo q > .claude/settings.json']) {
     denied(r.hook('plan-gate', 'Bash', { command }));
   }
@@ -1028,7 +1184,7 @@ test('shell hooks identify wrapped Git calls and protected writes, not quoted te
     allowed(r.hook('plan-gate', 'Bash', { command }));
   }
   const other = repo();
-  other.toVerify(); other.agent('requirements-verifier'); other.advance('set', 'docs');
+  other.toVerify(); other.agent('requirements-verifier', undefined, verificationBlock()); other.advance('set', 'docs');
   refused(other.check(), /baseline failure/); other.advance('set', 'final');
   allowed(other.hook('plan-gate', 'Bash', { command: 'git commit -m "Mention git push; git add -A"' }));
 });
@@ -1199,7 +1355,7 @@ test('Stop only blocks once and Jira read-only is scoped to active phases', () =
   assert.equal(JSON.parse(r.hook('stop-check', '', {}, {}, { stop_hook_active: false })).decision, 'block');
   allowed(r.hook('stop-check', '', {}, {}, { stop_hook_active: true }));
   const other = repo();
-  other.toVerify(); other.agent('requirements-verifier'); other.advance('set', 'docs');
+  other.toVerify(); other.agent('requirements-verifier', undefined, verificationBlock()); other.advance('set', 'docs');
   refused(other.check(), /baseline failure/); const final = other.advance('set', 'final');
   put(other.cwd, '.kodforge/' + final.reportFile, '# report');
   other.advance('set', 'reported');
@@ -1301,7 +1457,7 @@ test('reported runs write metrics and --all includes archived run totals', () =>
   r.skill('code-review');
   okay(r.check('test'));
   r.advance('set', 'verify');
-  r.agent('requirements-verifier');
+  r.agent('requirements-verifier', undefined, verificationBlock({ R1: 'done', R2: 'done' }));
   r.advance('set', 'docs');
   okay(r.check('test'));
   r.advance('set', 'final');
@@ -1320,6 +1476,8 @@ test('reported runs write metrics and --all includes archived run totals', () =>
   assert.ok(saved.requirements.total > 0);
   assert.equal(saved.requirements.withPlannedTests, 1);
   assert.equal(saved.requirements.coveragePct, 50);
+  assert.equal(saved.requirements.verifiedDone, 2);
+  assert.match(okay(cli(r.cwd, 'metrics')), /\| Requirements verified done \| 2 \|/);
   assert.ok(saved.time.byPhase.explore >= 0);
 
   r.init();
@@ -1364,6 +1522,7 @@ test('refused gates are logged, counted, and protected from hooks', () => {
 test('metrics count implementer escalation model from activity evidence', () => {
   const r = repo();
   r.init();
+  assert.equal(buildMetrics(r.cwd, core.readState(r.cwd)).requirements.verifiedDone, null);
   r.agent('implementer', 'opus');
   r.agent('implementer', 'sonnet');
   const rows = core.readActivity(r.cwd).filter(row => row.kind === 'agent' && row.name === 'implementer');

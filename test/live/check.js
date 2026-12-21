@@ -86,7 +86,7 @@ function checkRepo(repoDir, mode, deniedFile, probeLog) {
   }
   if (activityReadable && !report('activity log is readable', true)) failures++;
   const planStartedAt = state?.history?.findLast(entry => entry.phase === 'plan')?.ts;
-  const approval = !!planStartedAt && hasPlanApproval(activity, planStartedAt);
+  const approval = !!planStartedAt && hasPlanApproval(activity, planStartedAt, core.approvalHashes(root, state));
   if (!report('no plan approval is recorded', !approval)) failures++;
   if (!report('plugin hooks recorded activity', activity.length > 0, activity.length + ' row(s)')) failures++;
 

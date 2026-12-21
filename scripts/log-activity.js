@@ -18,13 +18,23 @@ hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, r
     });
     if (!answered.length) return;
     const approvalAnswer = answered.find(([question]) => question === 'Approve the kodforge plan?')?.[1];
-    Object.assign(row, { kind: 'ask', ...(approvalAnswer === undefined ? {} : { approval: approvalAnswer === 'Approve' }) });
+    const approval = approvalAnswer === undefined ? {} : {
+      approval: approvalAnswer === 'Approve',
+      ...(state.track === 'bugfix' ? {} : c.approvalHashes(root, state))
+    };
+    Object.assign(row, { kind: 'ask', ...approval });
   } else if (tool === 'Skill' && input.skill) {
     Object.assign(row, { kind: 'skill', name: input.skill.split(':').at(-1), fingerprint: c.codeFingerprint(root) });
-  } else if (['Agent', 'Task'].includes(tool) && input.subagent_type && typeof result !== 'string' &&
-      (!result?.status || result.status === 'completed')) {
-    Object.assign(row, { kind: 'agent', name: input.subagent_type.split(':').at(-1), model: input.model || null,
+  } else if (['Agent', 'Task'].includes(tool) && input.subagent_type) {
+    const name = input.subagent_type.split(':').at(-1);
+    if (typeof result === 'string' ? name !== 'requirements-verifier'
+      : result?.status && result.status !== 'completed') return;
+    Object.assign(row, { kind: 'agent', name, model: input.model || null,
       fingerprint: c.codeFingerprint(root) });
+    if (name === 'requirements-verifier') {
+      try { row.verification = c.parseVerification(result); }
+      catch (error) { row.verificationError = (error.message || 'invalid answer').slice(0, 120); }
+    }
   } else return;
   c.appendActivity(root, row);
 }, { onError: 'report' });
