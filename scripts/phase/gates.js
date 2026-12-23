@@ -105,13 +105,17 @@ function context(root, state) {
     return [...full, ...runSince(null, start).filter(row => row.label === 'related:test' &&
       row.command === JSON.stringify(related) && row.fingerprint === fingerprint)].sort((a, b) => a.ts.localeCompare(b.ts)).at(-1);
   }
-  function finalTestProblem() {
+  function finalCheckProblems() {
     const usedRelated = runSince(null, c.effectiveEnter(state, 'implement')).some(row => row.label === 'related:test');
-    if (!state.commands.test || !state.auto && !usedRelated) return '';
+    const names = Object.keys(state.commands).filter(name => state.auto || usedRelated && name === 'test');
+    if (!names.length) return [];
     const current = ws.fingerprint(root, state, config, true);
-    const run = runSince('test', c.enteredAt(state, 'final')).at(-1);
-    const problem = c.judgeCommandRun('test', run?.phase === 'final' && run.fingerprint === current ? run : null, state.baseline.test);
-    return problem && problem + ' in final. Run CHECK test for the full suite before committing or reporting.';
+    const start = c.enteredAt(state, 'final');
+    return names.flatMap(name => {
+      const run = runSince(name, start).at(-1);
+      const problem = c.judgeCommandRun(name, run?.phase === 'final' && run.fingerprint === current ? run : null, state.baseline[name]);
+      return problem ? [problem + ' in final. Run CHECK ' + name + ' before committing or reporting.'] : [];
+    });
   }
   function autoPause() {
     if (!state.auto || c.PHASES.indexOf(state.phase) <= c.PHASES.indexOf('approved') || state.phase === 'reported') return '';
@@ -338,8 +342,7 @@ function context(root, state) {
       }
     }
     if (target === 'reported') {
-      const problem = finalTestProblem();
-      if (problem) problems.push(problem);
+      problems.push(...finalCheckProblems());
       if (!fs.existsSync(c.workflow(root, c.reportName(state)))) {
         problems.push('Write ' + c.relative(root, c.workflow(root, c.reportName(state))) + ' before running PHASE set reported.');
       }
@@ -347,7 +350,7 @@ function context(root, state) {
     return problems;
   }
   return { root, state, config, governance, scope, security, bugfixProblem, promotionProblem, budgetStatus, budgetProblem, autoPause, reviewModel, phaseStart, ask, refactorSkip, lightReopen,
-    activeSince, writeProblem, problemFor, finalTestProblem };
+    activeSince, writeProblem, problemFor, finalCheckProblems };
 }
 
 module.exports = { context, hasPlanApproval };

@@ -128,8 +128,8 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
         return deny('Git repository is not listed in the approved plan: ' + gitCwd);
       }
       if (args[end] === 'commit' && !state.auto) {
-        const issue = context(root, state).finalTestProblem();
-        if (issue) return deny(issue);
+        const issues = context(root, state).finalCheckProblems();
+        if (issues.length) return deny(issues.join('\n'));
       }
       if (args[end] === 'commit' && state.auto) {
         if (!stagedCommitOnly(args, end, env)) {

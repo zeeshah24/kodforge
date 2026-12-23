@@ -1342,6 +1342,9 @@ test('auto runs with one plan approval and pauses for scope or repeated test fai
   const r = repo({ escalateAfterFailedLoops: 2, governance: { enforceActivity: false } });
   assert.equal(r.init('--auto', '--bugfix').track, 'standard');
   r.configured();
+  r.advance('commands', 'set', 'build',
+    'node -e "if (require(\'fs\').existsSync(\'dist/build-fail\')) { console.error(\'new build failure\'); process.exit(1); }"');
+  okay(r.check('--baseline', 'build'));
   r.enterPlan();
   fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Write scope\n- app.js\n- tests/red.spec.js\n');
   refused(r.phase('set', 'approved'), /Developer plan approval/);
@@ -1372,6 +1375,15 @@ test('auto runs with one plan approval and pauses for scope or repeated test fai
   put(r.cwd, '.kodforge/' + final.reportFile, '# report');
   r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
   denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  okay(r.check('test'));
+  refused(r.phase('set', 'reported'), /build: no qualifying run in final/);
+  put(r.cwd, 'dist/build-fail', 'generated');
+  refused(r.check('build'), /new build failure/);
+  refused(r.phase('set', 'reported'), /build: failed but the baseline passed/);
+  denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  fs.rmSync(path.join(r.cwd, 'dist'), { recursive: true });
+  okay(r.check('build', '--rerun'));
+  refused(r.check('lint'), /baseline failure/);
   okay(r.check('test'));
   allowed(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
   for (const args of ['-- old.js', '--include old.js', '--only old.js', '-a', '-am fixture', '--pathspec-from-file=paths']) {
