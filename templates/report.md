@@ -16,6 +16,8 @@ Statuses come from the requirements verifier's `kodforge-verification` block.
 
 ## Metrics
 
+### Observed subagent models
+
 ## Baseline comparison
 
 ## Review and verify coverage

@@ -14,12 +14,16 @@ function agentEvidence(root, name, result, model, agentId, start, requireStart =
   return evidence;
 }
 
-function finalAnswer(message, transcript) {
+function finalAnswer(message, entries) {
   if (typeof message === 'string' && message.trim()) return message;
-  if (!transcript) return '';
-  const last = c.readJsonl(transcript).findLast(entry => entry?.type === 'assistant' &&
+  const last = entries.findLast(entry => entry?.type === 'assistant' &&
     c.resultText(entry.message?.content).trim());
   return c.resultText(last?.message?.content);
+}
+
+function observedModel(value) {
+  return typeof value === 'string' && /^[\w][\w.:/@+\[\]-]*$/.test(value) && value.toLowerCase() !== 'unknown'
+    ? value : null;
 }
 
 hook((event, cwd, root, state) => {
@@ -41,10 +45,13 @@ hook((event, cwd, root, state) => {
     const name = event.agent_type.split(':').at(-1);
     const run = agentRun(event.agent_id);
     const handback = run.findLast(item => item.kind === 'agent-handback');
-    const answer = handback?.answer ?? finalAnswer(event.last_assistant_message, event.agent_transcript_path);
+    const entries = event.agent_transcript_path ? c.readJsonl(event.agent_transcript_path) : [];
+    const answer = handback?.answer ?? finalAnswer(event.last_assistant_message, entries);
     if (!answer) return;
+    const last = entries.findLast(entry => entry?.type === 'assistant' && observedModel(entry.message?.model));
+    const actualModel = observedModel(last?.message?.model);
     const start = run.find(item => item.kind === 'agent-start' && item.name === name);
-    Object.assign(row, agentEvidence(root, name, answer, null, event.agent_id, start, true), { answer });
+    Object.assign(row, agentEvidence(root, name, answer, null, event.agent_id, start, true), { answer, actualModel });
   } else if (tool === 'SubagentHandback') {
     if (!event.agent_id || typeof input.message !== 'string' || !input.message.trim()) return;
     Object.assign(row, { kind: 'agent-handback', agentId: event.agent_id, answer: input.message });
@@ -75,14 +82,16 @@ hook((event, cwd, root, state) => {
     const run = agentRun(agentId);
     const start = run.find(item => item.kind === 'agent-start' && item.name === name);
     const stopped = run.findLast(item => item.kind === 'agent' && item.name === name && item.answer !== undefined);
+    const actualModel = stopped?.actualModel || observedModel(result?.resolvedModel);
     if (!start && !stopped && name === 'requirements-verifier' && c.readActivity(root).some(item =>
       item.kind === 'agent-start' && item.name === name && item.sessionId === event.session_id &&
       item.phase === state.phase)) return;
     if (stopped && !stopped.verificationError) {
-      if (!input.model || stopped.model === input.model) return;
-      Object.assign(row, stopped, { model: input.model });
+      const model = input.model || stopped.model;
+      if (stopped.model === model && stopped.actualModel === actualModel) return;
+      Object.assign(row, stopped, { model, actualModel });
     } else {
-      Object.assign(row, agentEvidence(root, name, result, input.model, agentId, start));
+      Object.assign(row, agentEvidence(root, name, result, input.model, agentId, start), { actualModel });
       if (stopped) Object.assign(row, { ts: stopped.ts, phase: stopped.phase, fingerprint: stopped.fingerprint });
     }
   } else return;

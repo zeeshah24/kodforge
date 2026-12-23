@@ -4,6 +4,15 @@ Notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Added
+
+- An Opus planner drafts the implementation and test plan before developer approval.
+- Reviews and requirements verification require evidence of the configured model. Run metrics and reports list observed subagent models.
+
+### Removed
+
+- Unused `models.report` and `models.plan` defaults. Reports are written by the main workflow, and planning is pinned to Opus.
+
 ### Fixed
 
 - Background (async) subagents: a `SubagentStop` hook saves the final answer and code fingerprint, so a finished requirements-verifier is no longer reported as missing.

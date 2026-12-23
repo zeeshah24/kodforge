@@ -45,7 +45,7 @@ For a new project, initialize Git and run `/kodforge:feature docs/requirements/x
 | Every forward transition | Git snapshot catches phase-forbidden path changes; direct edit hooks guard writable paths and protect workflow state/logs. |
 | Edit and phase-exit refusals | Denials explain the blocked path and give the next writable phase or a concrete repair step. |
 | Optional instant warnings | `instantWarnings` reports newly forbidden Bash/PowerShell changes in PostToolUse without blocking the tool. |
-| Plan → approved | Developer's recorded approval, filled Consumers section, configured test command and baseline for every configured command. |
+| Plan → approved | The Opus planner drafts the plan; the gate requires the developer's recorded approval, a filled Consumers section, a configured test command and baselines. |
 | After approval | Plan and requirements are frozen (copies in `.kodforge/approved/`); changes need a return to plan and new approval. |
 | Green-field plan → approved | Developer approval and a filled Stack and structure section; Consumers, test command and baselines are skipped. |
 | Green-field scaffold → tests | Configured passing test baseline recorded in scaffold, baselines for other configured commands, and at most `governance.scaffoldMaxLines` production lines. |
@@ -53,8 +53,8 @@ For a new project, initialize Git and run `/kodforge:feature docs/requirements/x
 | Implement / final | Newly added `skipMarkers` in test paths are refused. |
 | After implement | Test setup selected by `testHarnessPaths` (runner config, test scripts and command files) stays frozen; changes require returning to tests. |
 | Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
-| Review / verify | New npm resolved URLs allowed by policy; completed code-review and, when required, security-review skill calls. |
-| Docs / final | Parsed, current `kodforge-verification` answer with a matching code fingerprint; final additionally requires every requirement `done` and no unresolved items. |
+| Review / verify | New npm resolved URLs allowed by policy; completed Kodforge code review and, when required, security review, both on the configured review model. |
+| Docs / final | A current `kodforge-verification` answer and matching code fingerprint and model; final also rechecks review models and requires every requirement `done` with no unresolved items. |
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 
 Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool calls when they error during an active workflow; evidence hooks surface errors to Claude. Plan approval counts only a human answer on the approval card: idle auto-resolution, skipped or dismissed cards, and model-supplied input do not count.
@@ -63,4 +63,4 @@ Guard hooks (`plan-gate`, `dependency-policy`, and `jira-readonly`) deny tool ca
 
 Hooks are guard rails, not a sandbox. Hidden script commands can evade command matching; the phase-exit Git snapshot and activity logs help expose unexpected work but don't see ignored files, intermediate changes reverted before the snapshot, or every shell construct. Test detection is pattern-based; a failing command does not prove the right test failed. Rust inline `#[cfg(test)]` modules live in production files, so test-first phase separation needs integration tests under `tests/`. Review findings are checked through the verifier because built-in review skills do not return machine-readable output. A recorded tool call does not prove its substantive findings. The dependency policy cannot see installs hidden inside scripts. Logs and transcripts can contain sensitive output; avoid printing secrets and keep evidence local.
 
-The packaged `/simplify` uses four reviewers with no documented per-call limit: when that exceeds the configured budget, feature uses a bounded refactor instead. The bundled review commands select Git scopes themselves (security-review needs an origin default branch); use the workflow scope to filter findings and cover omitted files. `/run` needs a runnable app. Usage is a transcript-based **estimate** at representative public API list prices, not a bill; overlapping sessions, missing transcripts, provider discounts and older model versions can affect it.
+The packaged `/simplify` uses four reviewers with no documented per-call limit: when that exceeds the configured budget, feature uses a bounded refactor instead. Kodforge uses its own review agents so model evidence can be tied to each review; built-in review skills do not satisfy the gate. If a model is wrong or unobserved, rerun the named agent with the `reviewModel` shown in `phase.js status`. `/run` needs a runnable app. Usage is a transcript-based **estimate** at representative public API list prices, not a bill; overlapping sessions, missing transcripts, provider discounts and older model versions can affect it. Metrics list observed model IDs by subagent.

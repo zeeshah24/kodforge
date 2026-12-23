@@ -2,13 +2,11 @@
   "models": {
     "explore": "haiku",
     "analyse": "opus",
-    "plan": "opus",
     "tests": "sonnet",
     "implement": "sonnet",
     "implementEscalation": "opus",
     "review": "opus",
-    "reviewSmall": "sonnet",
-    "report": "sonnet"
+    "reviewSmall": "sonnet"
   },
   "escalateAfterFailedLoops": 3,
   "budget": {

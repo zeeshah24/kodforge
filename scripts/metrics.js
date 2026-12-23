@@ -128,7 +128,15 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
   const planText = fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
   const plannedIds = new Set((section(planText, 'Test plan').match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase()));
   const withPlannedTests = [...plannedIds].filter(id => requirementSet.has(id)).length;
-  const latestVerifier = c.readActivity(root).findLast(item => item.kind === 'agent' && item.name === 'requirements-verifier');
+  const agents = c.readActivity(root).filter(item => item.kind === 'agent');
+  const latestVerifier = agents.findLast(item => item.name === 'requirements-verifier');
+  const modelsByAgent = new Map();
+  for (const { name, actualModel } of agents) {
+    if (!modelsByAgent.has(name)) modelsByAgent.set(name, new Set());
+    if (actualModel) modelsByAgent.get(name).add(actualModel);
+  }
+  const agentModels = Object.fromEntries([...modelsByAgent].sort(([a], [b]) => a.localeCompare(b))
+    .map(([name, models]) => [name, [...models].sort()]));
   const verifiedDone = latestVerifier?.verification
     ? requirementIds.filter(id => latestVerifier.verification.requirements?.[id] === 'done').length : null;
   // The developer-approved final commit empties the Git status that codeFingerprint hashes; entering final already required a current verifier.
@@ -146,7 +154,8 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
     cost: costMetrics(estimate),
     tests: { runs: testData.runs, redFirst: testsBeforeImplement.length > 0, implementLoops,
       testFilesChanged: scope.filter(item => c.isTestPath(item.path, config)).length },
-    escalations: c.readActivity(root).filter(item => item.kind === 'agent' && item.name === 'implementer' &&
+    agentModels,
+    escalations: agents.filter(item => item.name === 'implementer' &&
       item.model === config.models.implementEscalation).length,
     gates: { blocks: gates.length, overrides: (state.overrides || []).length,
       skips: Object.fromEntries((state.skips || []).map(item => [item.phase, item.reason])), reopens: (state.reopens || []).length },
@@ -175,6 +184,9 @@ function currentMarkdown(metrics) {
     '', '## Time by phase', ''];
   for (const [phase, value] of Object.entries(metrics.time.byPhase)) output.push(`- ${phase}: ${fmt(value)} min`);
   if (!Object.keys(metrics.time.byPhase).length) output.push('- No phase timings recorded.');
+  output.push('', '## Observed subagent models', '');
+  for (const [name, models] of Object.entries(metrics.agentModels)) output.push(`- ${name}: ${models.join(', ') || 'not observed'}`);
+  if (!Object.keys(metrics.agentModels).length) output.push('- No subagent runs recorded.');
   return output.join('\n') + '\n';
 }
 function runRow(metrics) {
