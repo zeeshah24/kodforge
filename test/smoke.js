@@ -1374,6 +1374,10 @@ test('auto runs with one plan approval and pauses for scope or repeated test fai
   denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
   okay(r.check('test'));
   allowed(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  for (const args of ['-- old.js', '--include old.js', '--only old.js', '-a', '-am fixture', '--pathspec-from-file=paths']) {
+    const result = r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture" ' + args });
+    assert.match(JSON.parse(result).hookSpecificOutput.permissionDecisionReason, /accepts message options only/);
+  }
   r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'auto final');
   assert.equal(r.advance('set', 'reported').phase, 'reported');
 });

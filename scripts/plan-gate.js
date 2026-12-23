@@ -19,6 +19,17 @@ function gitProblem(args, phase) {
     return 'Stage intended files by explicit name, not a bulk git add.';
   }
 }
+function stagedCommitOnly(args, end, env) {
+  if (Object.keys(env).some(key => /^GIT_/i.test(key))) return false;
+  for (let i = 0; i < end; i += 2) if (args[i] !== '-C' || !args[i + 1]) return false;
+  const message = args.slice(end + 1);
+  if (!message.length) return false;
+  for (let i = 0; i < message.length; i++) {
+    if (message[i].startsWith('--message=')) continue;
+    if (!['-m', '--message'].includes(message[i]) || !message[++i]) return false;
+  }
+  return true;
+}
 const mutators = /^(?:tee|mv|cp|rm|rename|install|truncate|touch|dd|ln|del|erase|move|copy|ren|set-content|add-content|clear-content|out-file|copy-item|move-item|remove-item|rename-item|new-item|set-item)$/i;
 const evaluators = /^(?:node|python[23]?(?:\.\d+)?|perl|ruby|php|pwsh|powershell)$/i;
 function mentionsProtected(text) {
@@ -121,12 +132,14 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
         if (issue) return deny(issue);
       }
       if (args[end] === 'commit' && state.auto) {
+        if (!stagedCommitOnly(args, end, env)) {
+          return deny('Auto commit accepts message options only; stage intended files first, then use git commit -m "<message>".');
+        }
         const ctx = context(root, state);
         const issues = [...ctx.writeProblem(), ...ctx.problemFor('reported'), ctx.autoPause()].filter(Boolean);
         const staged = c.git(repo.root, ['diff', '--cached', '--name-only', '-z'])?.split('\0').filter(Boolean);
         const unstaged = c.git(repo.root, ['diff', '--name-only', '-z'])?.split('\0');
-        const options = args.slice(end + 1);
-        if (!staged?.length || !unstaged || options.some(arg => arg === '--all' || arg === '--amend' || /^-[^-]*a$/.test(arg)) ||
+        if (!staged?.length || !unstaged ||
             staged.some(rel => unstaged.includes(rel) || c.isWorkflow(rel) || c.protectedPath(rel) ||
               !ws.scoped(state, config, ws.qualified(repo, rel)))) {
           issues.push('Auto commit requires explicitly staged, fully checked files within the approved scope.');
