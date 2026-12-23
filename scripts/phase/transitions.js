@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const c = require('../core');
+const ws = require('../workspace');
 const { fail, output, now, log, planPath, phaseIndex, optional } = require('./util');
 
 function status(ctx) {
@@ -13,6 +14,10 @@ function status(ctx) {
   const blockingNextPhase = nextPhase ? [...ctx.writeProblem(), ...ctx.problemFor(nextPhase)] : [];
   const budgetIssue = ctx.budgetProblem(budget);
   if (budgetIssue) blockingNextPhase.push(budgetIssue);
+  const pause = ctx.autoPause();
+  if (pause && pause !== budgetIssue) blockingNextPhase.push(pause);
+  const promotion = phaseIndex(state.phase) < phaseIndex('final') && ctx.promotionProblem();
+  if (promotion) blockingNextPhase.push(promotion);
   if (state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
     const problem = ctx.bugfixProblem();
     if (problem) blockingNextPhase.push(problem);
@@ -20,7 +25,7 @@ function status(ctx) {
   return { ...state, reportFile: c.reportName(state), planFile: c.relative(ctx.root, planPath(ctx.root, state)),
     baselines: state.baseline, skippable: optional.filter(name => governance.skippable.includes(name)),
     securityReview: ctx.security(), reviewModel: ctx.reviewModel(), refactorMode: governance.refactor, nextPhase,
-    ...(budget ? { budget } : {}), blockingNextPhase };
+    ...(budget ? { budget } : {}), ...(pause ? { autoPause: pause } : {}), blockingNextPhase };
 }
 
 function skipReason(ctx, phase) {
@@ -35,8 +40,16 @@ function skipReason(ctx, phase) {
 }
 
 function save(ctx, snapshot = true) {
-  if (snapshot) c.saveSnapshot(ctx.root, undefined, ctx.config);
+  if (snapshot) {
+    c.saveSnapshot(ctx.root, undefined, ctx.config);
+    ctx.state.repositorySnapshots = extraSnapshots(ctx);
+  }
   c.writeState(ctx.root, ctx.state);
+}
+
+function extraSnapshots({ root, state, config }) {
+  return Object.fromEntries(ws.repositories(root, state).filter(repo => repo.key)
+    .map(repo => [repo.key, c.snapshot(repo.root, config)]));
 }
 
 function freezeApprovedPlan(ctx) {
@@ -53,7 +66,9 @@ function freezeApprovedPlan(ctx) {
   if (requirements) fs.writeFileSync(path.join(approvedDir, 'requirements.md'), requirements);
   else fs.rmSync(path.join(approvedDir, 'requirements.md'), { force: true });
   const hashes = c.approvalHashes(root, state);
-  state.approvedPlan = { ts: now(), plan: planRel, hashes: {
+  delete state.repositoryHeads;
+  state.approvedPlan = { ts: now(), plan: planRel, repositories: ws.approvedRepos(root, plan.toString()),
+    scope: [...ws.entries(plan.toString(), 'Write scope'), planRel], hashes: {
     [planRel]: hashes.planHash,
     [requirementsRel]: hashes.requirementsHash
   } };
@@ -63,7 +78,11 @@ function move(ctx, target, reason) {
   const { state } = ctx;
   state.phase = target;
   if (reason) state.skips.push({ phase: target, reason, ts: now() });
-  if (target === 'final') state.finalHead = c.git(ctx.root, ['rev-parse', 'HEAD'])?.trim();
+  if (target === 'final') {
+    state.finalHead = c.git(ctx.root, ['rev-parse', 'HEAD'])?.trim();
+    state.repositoryFinalHeads = Object.fromEntries(ws.repositories(ctx.root, state).filter(repo => repo.key)
+      .map(repo => [repo.key, c.git(repo.root, ['rev-parse', 'HEAD'])?.trim()]));
+  }
   log(state, target, reason ? { skipped: true, reason } : {});
 }
 
@@ -92,14 +111,31 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
         delete before[rel];
         continue;
       }
-      if (!c.phaseAllows(state.phase, rel, { config: ctx.config })) continue;
+      if (!c.phaseAllows(state.phase, rel, { config: ctx.config }) || !ws.scoped(state, ctx.config, rel)) continue;
       if (Object.hasOwn(after, rel)) before[rel] = after[rel];
       else delete before[rel];
     }
     c.saveSnapshot(root, before);
+    for (const repo of ws.repositories(root, state).filter(repo => repo.key)) {
+      const previous = state.repositorySnapshots?.[repo.key] || {};
+      const current = c.snapshot(repo.root, ctx.config);
+      for (const rel of c.changedBetween(previous, current)) {
+        if (!c.phaseAllows(state.phase, rel, { config: ctx.config }) || !ws.scoped(state, ctx.config, ws.qualified(repo, rel))) continue;
+        if (Object.hasOwn(current, rel)) previous[rel] = current[rel];
+        else delete previous[rel];
+      }
+      (state.repositorySnapshots ||= {})[repo.key] = previous;
+    }
     move(ctx, target);
     save(ctx, false);
     return output(status(ctx));
+  }
+  const promotion = from < phaseIndex('final') && ctx.promotionProblem();
+  if (promotion) {
+    state.trackPromotion = promotion;
+    console.error('kodforge: ' + promotion);
+    track(ctx, ['standard']);
+    return;
   }
   if (to > from && state.track === 'bugfix' && ['implement', 'review'].includes(state.phase)) {
     const problem = ctx.bugfixProblem();
@@ -108,6 +144,8 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
       fail(problem);
     }
   }
+  const pause = ctx.autoPause();
+  if (pause && pause !== ctx.budgetProblem()) fail(pause);
   if (flag === '--force' && !ctx.ask()) fail('A developer answer in the current phase is required for --force.');
   const auto = [];
   for (let i = from + 1; i < to; i++) {
@@ -122,7 +160,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   if (budgetProblem) problems.push(budgetProblem);
   for (const [phase] of auto) if (!(phase === 'review' && ctx.lightReopen())) problems.push(...ctx.problemFor(phase));
   problems.push(...ctx.problemFor(target));
-  if (problems.length && flag !== '--force') {
+  if (problems.length && (flag !== '--force' || state.auto && problems.some(problem => problem !== budgetProblem))) {
     const uniqueProblems = [...new Set(problems)];
     c.appendJsonl(c.workflow(root, 'gate-log.jsonl'), { ts: now(), phase: state.phase, target, problems: uniqueProblems });
     fail(uniqueProblems.join('\n'));
@@ -132,7 +170,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
   move(ctx, target, method === 'skip' ? flag : '');
   if (target === 'approved' && from === phaseIndex('plan') && state.track !== 'bugfix') freezeApprovedPlan(ctx);
   if (target === 'implement' && from === phaseIndex('tests')) {
-    state.testHarness = { ts: now(), files: c.testHarness(root, state, ctx.config) };
+    state.testHarness = { ts: now(), files: ws.harness(root, state, ctx.config) };
   }
   save(ctx);
   if (target === 'reported') {
@@ -147,7 +185,7 @@ function transition(ctx, method, [target, flag, reason, ...unexpected]) {
 function track(ctx, [target, ...args]) {
   const { state } = ctx;
   if (target !== 'standard' || args.length) fail('Use PHASE track standard.');
-  if (state.track !== 'bugfix') fail('track standard is only allowed from bugfix track; initialize with PHASE init --bugfix to use it.');
+  if (!['bugfix', 'fast'].includes(state.track)) fail('track standard is only allowed from bugfix track or fast track.');
   if (phaseIndex(state.phase) >= phaseIndex('final')) fail('track standard is only allowed before final; reopen to plan, then run PHASE track standard.');
   state.track = 'standard';
   log(state, state.phase, { track: 'standard' });

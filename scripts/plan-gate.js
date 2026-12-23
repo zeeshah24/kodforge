@@ -3,6 +3,8 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const c = require('./core');
+const ws = require('./workspace');
+const { context } = require('./phase/gates');
 const { simpleCommands, skipOptions, isShell, deny, hook } = require('./shell');
 
 const gitOptions = ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'];
@@ -49,42 +51,88 @@ function editProblem(phase, rel, config, greenfield) {
   }
   return phase + ' cannot write ' + rel + ' (' + kind + '). ' + fix;
 }
-function editPath(root, cwd, file) {
+function realPath(cwd, file) {
   const absolute = path.resolve(cwd, file);
-  const rel = c.relative(root, absolute);
   let part = absolute;
   while (!fs.existsSync(part) && part !== path.dirname(part)) part = path.dirname(part);
-  const real = path.resolve(fs.realpathSync(part), path.relative(part, absolute));
-  const actual = c.relative(fs.realpathSync(root), real);
-  return [rel, actual];
+  return path.resolve(fs.realpathSync(part), path.relative(part, absolute));
+}
+function owner(cwd, file) {
+  let dir = realPath(cwd, file);
+  while (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) dir = path.dirname(dir);
+  return c.repoRoot(dir);
 }
 hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
   if (!state) return;
   const config = c.loadConfig(root);
   const phase = state.phase;
+  const repos = ws.repositories(root, state);
+  const known = dir => repos.find(repo => fs.realpathSync(repo.root) === dir);
+  function writePath(file, from = cwd) {
+    const repo = known(owner(from, file));
+    if (!repo) return 'Cannot write ' + file + ' outside the primary or an approved repository. List it in the plan and get approval.';
+    const actual = c.relative(fs.realpathSync(repo.root), realPath(from, file));
+    const lexical = c.relative(repo.root, path.resolve(from, file));
+    for (const rel of new Set([lexical, actual])) {
+      if (rel.toLowerCase() === 'kodforge.config.json') return 'kodforge.config.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue.';
+      if (!repo.key && state.approvedPlan && c.PHASES.indexOf(phase) > c.PHASES.indexOf('approved') &&
+          [state.approvedPlan.plan, c.relative(root, c.workflow(root, 'requirements.md'))].some(item => item.toLowerCase() === rel.toLowerCase())) {
+        return phase + ': the approved plan and requirements are frozen; return to plan (PHASE set plan) to change them and get approval again.';
+      }
+      if (!c.phaseAllows(phase, rel, { config }) || repo.key && c.isWorkflow(rel)) return editProblem(phase, rel, config, state.greenfield);
+      if (c.PHASES.indexOf(phase) >= c.PHASES.indexOf('approved') && !c.isWorkflow(rel) &&
+          !ws.scoped(state, config, ws.qualified(repo, rel))) {
+        return 'Outside approved scope: ' + ws.qualified(repo, rel) + '. Return to plan and get developer approval.';
+      }
+    }
+  }
   if (!isShell(tool)) {
     const file = input.file_path || input.notebook_path;
-    const paths = file ? editPath(root, cwd, file) : [];
-    const normalize = rel => String(rel).replace(/\\/g, '/').toLowerCase();
-    const frozenPlan = normalize(state.approvedPlan?.plan || '');
-    const frozenRequirements = normalize(c.relative(root, c.workflow(root, 'requirements.md')));
-    if (['Edit', 'Write', 'NotebookEdit'].includes(tool) && state.approvedPlan &&
-        c.PHASES.indexOf(phase) > c.PHASES.indexOf('approved') &&
-        paths.some(rel => [frozenPlan, frozenRequirements].includes(normalize(rel)))) {
-      return deny(phase + ': the approved plan and requirements are frozen; return to plan (PHASE set plan) to change them and get approval again.');
-    }
-    if (paths.some(rel => rel.toLowerCase() === 'kodforge.config.json')) {
-      return deny('kodforge.config.json is developer-owned during a run; ask the developer to edit it outside Claude, then continue.');
-    }
-    const deniedPath = paths.find(rel => !c.phaseAllows(phase, rel, { config }));
-    if (deniedPath) return deny(editProblem(phase, deniedPath, config, state.greenfield));
+    const problem = file && writePath(file);
+    if (problem) return deny(problem);
     return;
   }
   const command = input.command || '';
-  for (const { name, args, redirects } of simpleCommands(command, tool === 'PowerShell')) {
+  let commandCwd = cwd;
+  for (const { name, args, redirects, env } of simpleCommands(command, tool === 'PowerShell')) {
+    if (/^(?:cd|chdir|pushd|set-location)$/.test(name) && args[0]) {
+      const target = path.resolve(commandCwd, args[0]);
+      commandCwd = target;
+    }
     if (name === 'git') {
       const problem = gitProblem(args, phase);
       if (problem) return deny(phase + ': ' + problem);
+      const end = skipOptions(args, gitOptions);
+      let gitCwd = commandCwd;
+      for (let i = 0; i < end; i++) if (args[i] === '-C' && args[i + 1]) gitCwd = path.resolve(gitCwd, args[++i]);
+      const repo = known(owner(gitCwd, '.'));
+      const explicitTree = [...args.slice(0, end).flatMap((arg, index) =>
+        /^(?:--git-dir|--work-tree)$/.test(arg) ? [args[index + 1]] :
+          /^(?:--git-dir|--work-tree)=/.test(arg) ? [arg.slice(arg.indexOf('=') + 1)] : []), env.GIT_DIR, env.GIT_WORK_TREE]
+        .filter(Boolean);
+      if (explicitTree.some(value => known(owner(gitCwd, value)) !== repo) || explicitTree.length && !repo) {
+        return deny('Explicit Git directory or work tree must belong to the selected approved repository.');
+      }
+      if (!repo && !['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files'].includes(args[end])) {
+        return deny('Git repository is not listed in the approved plan: ' + gitCwd);
+      }
+      if (args[end] === 'commit' && !state.auto) {
+        const issue = context(root, state).finalTestProblem();
+        if (issue) return deny(issue);
+      }
+      if (args[end] === 'commit' && state.auto) {
+        const ctx = context(root, state);
+        const issues = [...ctx.writeProblem(), ...ctx.problemFor('reported'), ctx.autoPause()].filter(Boolean);
+        const staged = c.git(repo.root, ['diff', '--cached', '--name-only', '-z'])?.split('\0').filter(Boolean);
+        const unstaged = c.git(repo.root, ['diff', '--name-only', '-z'])?.split('\0');
+        const options = args.slice(end + 1);
+        if (!staged?.length || !unstaged || options.some(arg => arg === '--all' || arg === '--amend' || /^-[^-]*a$/.test(arg)) ||
+            staged.some(rel => unstaged.includes(rel) || c.isWorkflow(rel) || c.protectedPath(rel) ||
+              !ws.scoped(state, config, ws.qualified(repo, rel)))) {
+          issues.push('Auto commit requires explicitly staged, fully checked files within the approved scope.');
+        }
+        if (issues.length) return deny(issues.join('\n'));
+      }
     }
     const gitVerb = name === 'git' ? args[skipOptions(args, gitOptions)] : '';
     const writes = mutators.test(name) || (['sed', 'perl'].includes(name) && args.some(arg => /^-[^-]*i/.test(arg)))
@@ -94,6 +142,16 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
     }
     if (redirects.some(mentionsProtected) || (writes && args.some(mentionsProtected))) {
       return deny(phase + ': workflow state, evidence and Claude settings are protected; use the workflow scripts.');
+    }
+    const destinations = [...redirects, ...(writes ? args.filter(arg => path.isAbsolute(arg) || /^\.\.[/\\]/.test(arg) ||
+      (mutators.test(name) && !arg.startsWith('-'))) : [])];
+    for (const file of destinations) {
+      const repo = owner(commandCwd, file);
+      if (repo && !known(repo)) return deny('Cannot write to a repository not listed in the approved plan: ' + file);
+      if (repo && state.auto) {
+        const issue = writePath(file, commandCwd);
+        if (issue) return deny(issue);
+      }
     }
   }
 }, { onError: 'deny' });

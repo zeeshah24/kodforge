@@ -32,7 +32,15 @@ You can always go back to an earlier phase. To skip manually, the phase must be 
 
 ## Bugfix track
 
-`--bugfix` is for isolated, low-risk fixes: it skips plan approval and moves from tests through implementation, review and final. It requires a configured test command and baseline, allows at most `governance.bugfixMaxLines` production lines (default 50), and cannot touch security paths or delete tracked files. Run `PHASE track standard` to return to plan-based approval if the scope grows; existing tests are kept.
+`--bugfix` is for isolated, low-risk fixes: it skips plan approval and moves from tests through implementation, review and final. It requires a configured test command and baseline and cannot touch security paths or delete tracked files. A forward transition automatically promotes an oversized `--bugfix` (over 50 production lines by default) or `--light` (over 120) to standard; both default to at most 10 changed files. Existing tests are kept. Read the actual phase returned by PHASE.
+
+## Auto mode and additional repositories
+
+`--auto` needs an explicit developer plan approval. That approval covers local commits, not pushes. There is no separate “continue” message or commit question. Deterministic checks still apply, and the workflow pauses for security risk, scope or requirement changes, the configured budget cap, or repeated implementation failures. Combining `--auto` and `--bugfix` starts on standard so approval cannot be skipped.
+
+List writable paths and narrow globs under `## Write scope` in auto plans. For any track with a plan, list additional local Git roots under `## Additional repositories` as Markdown bullets relative to the primary root, e.g. `- ../shared`. List extra-repo scope entries with that same prefix, e.g. `- ../shared/src/client.js`. Kodforge freezes the list on approval, includes those changes in phase and review evidence, and refuses identifiable writes to unlisted repositories. Keep tool cwd at the primary root; use `git -C` for extra repositories. Shell checks aren't a filesystem sandbox.
+
+During implementation use `CHECK --related`; it selects commands only if developer-configured mappings cover the changed paths. Otherwise it runs the full test suite. Identical checks reuse their recorded result, including failures; `CHECK --rerun` requests a new execution. The final check always selects the configured full suite and reuses only a matching run from that final phase.
 
 ## Green-field projects
 

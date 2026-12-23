@@ -1,10 +1,11 @@
 'use strict';
 
 const c = require('./core');
+const ws = require('./workspace');
 const { hook } = require('./shell');
 
-function agentEvidence(root, name, result, model, agentId, start, requireStart = false) {
-  const evidence = { kind: 'agent', name, model: model || null, fingerprint: c.codeFingerprint(root),
+function agentEvidence(root, state, name, result, model, agentId, start, requireStart = false) {
+  const evidence = { kind: 'agent', name, model: model || null, fingerprint: ws.codeFingerprint(root, state),
     ...(agentId ? { agentId } : {}) };
   if (name === 'requirements-verifier') {
     if ((start || requireStart) && evidence.fingerprint !== start?.fingerprint) evidence.fingerprint = null;
@@ -41,7 +42,7 @@ hook((event, cwd, root, state) => {
     if (!event.agent_id || !event.agent_type) return;
     const name = event.agent_type.split(':').at(-1);
     Object.assign(row, { kind: 'agent-start', name, agentId: event.agent_id });
-    if (name === 'requirements-verifier') row.fingerprint = c.codeFingerprint(root);
+    if (name === 'requirements-verifier') row.fingerprint = ws.codeFingerprint(root, state);
   } else if (event.hook_event_name === 'SubagentStop') {
     if (!event.agent_type) return;
     const name = event.agent_type.split(':').at(-1);
@@ -53,7 +54,7 @@ hook((event, cwd, root, state) => {
     const last = entries.findLast(entry => entry?.type === 'assistant' && observedModel(entry.message?.model));
     const actualModel = observedModel(last?.message?.model);
     const start = run.find(item => item.kind === 'agent-start' && item.name === name);
-    Object.assign(row, agentEvidence(root, name, answer, null, event.agent_id, start, true), { answer, actualModel });
+    Object.assign(row, agentEvidence(root, state, name, answer, null, event.agent_id, start, true), { answer, actualModel });
   } else if (tool === 'SubagentHandback') {
     if (!event.agent_id || typeof input.message !== 'string' || !input.message.trim()) return;
     Object.assign(row, { kind: 'agent-handback', agentId: event.agent_id, answer: input.message });
@@ -74,8 +75,12 @@ hook((event, cwd, root, state) => {
       ...(state.track === 'bugfix' ? {} : c.approvalHashes(root, state))
     };
     Object.assign(row, { kind: 'ask', ...approval });
+    const riskAnswer = answered.find(([question]) => question === 'Continue the kodforge run despite the reported risk?')?.[1];
+    if (state.auto && riskAnswer !== undefined) Object.assign(row, {
+      riskApproved: riskAnswer === 'Continue', fingerprint: ws.codeFingerprint(root, state)
+    });
   } else if (tool === 'Skill' && input.skill) {
-    Object.assign(row, { kind: 'skill', name: input.skill.split(':').at(-1), fingerprint: c.codeFingerprint(root) });
+    Object.assign(row, { kind: 'skill', name: input.skill.split(':').at(-1), fingerprint: ws.codeFingerprint(root, state) });
   } else if (['Agent', 'Task'].includes(tool) && input.subagent_type) {
     const name = input.subagent_type.split(':').at(-1);
     if (typeof result === 'string' ? name !== 'requirements-verifier'
@@ -93,7 +98,7 @@ hook((event, cwd, root, state) => {
       if (stopped.model === model && stopped.actualModel === actualModel) return;
       Object.assign(row, stopped, { model, actualModel });
     } else {
-      Object.assign(row, agentEvidence(root, name, result, input.model, agentId, start), { actualModel });
+      Object.assign(row, agentEvidence(root, state, name, result, input.model, agentId, start), { actualModel });
       if (stopped) Object.assign(row, { ts: stopped.ts, phase: stopped.phase, fingerprint: stopped.fingerprint });
     }
   } else return;

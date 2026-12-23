@@ -1,5 +1,9 @@
 # Configuration
 
+Use `relatedTests` to map changed-path globs to exact test commands (for example, `{"src/api/**":"npm run test:api","tests/api/**":"npm run test:api"}`). Commands run from the primary repository; use the same relative repository prefix as the plan when mapping extra repositories. Uncovered paths fall back to the configured full suite. Map all affected test suites for shared paths, or leave them unmapped.
+
+Short-track promotion uses `governance.bugfixMaxLines` (50), `governance.fastTrackMaxLines` (120), and `governance.fastTrackMaxFiles` (10 for both). Auto mode pauses after `escalateAfterFailedLoops` consecutive actual implementation-test failures (default 3); reused results are not new attempts.
+
 [← README](../README.md)
 
 The planner is pinned to Opus. Review and verification use the model shown by `phase.js status`, selected from `models.reviewSmall` or `models.review`. The family aliases `sonnet`, `opus`, and `haiku` accept observed versions from that family; an explicit model ID requires a matching observed ID. Model evidence comes from the subagent transcript or the resolved model in a completed Agent response, never from the requested model.

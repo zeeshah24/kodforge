@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const c = require('../core');
+const ws = require('../workspace');
+const { section } = ws;
 const { estimateRun } = require('../cost');
 const { planPath } = require('./util');
 
@@ -44,18 +46,20 @@ function context(root, state) {
     return 'Budget of $' + budget.maxUsd + ' reached ($' + budget.spentUsd.toFixed(2) +
       ' estimated). Ask the developer to raise budget.maxUsd in kodforge.config.json outside Claude, or use --force with their answer.';
   }
-  const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base, config),
-    productionLines: c.diffLines(root, state.base, config), refactorMaySkip: !!refactorSkip(),
+  const files = () => ws.changedFiles(root, state, config);
+  const lines = () => ws.diffLines(root, state, config);
+  const scope = () => ({ base: state.base, branch: state.branch, files: files(),
+    repositories: state.approvedPlan?.repositories || [], productionLines: lines(), refactorMaySkip: !!refactorSkip(),
     testsChangedSinceRed: testsChangedSinceRed() });
   const lightReopen = () => state.reopens?.at(-1)?.light;
   function refactorSkip() {
     if (governance.refactor === 'off') return 'refactor mode off';
     if (governance.refactor === 'always') return '';
-    if (c.diffLines(root, state.base, config) < governance.skipRefactorBelowLines) return 'production change below refactor threshold';
+    if (lines() < governance.skipRefactorBelowLines) return 'production change below refactor threshold';
     return '';
   }
   function security() {
-    const touched = c.scopeFiles(root, state.base, config).map(item => item.path).filter(rel => c.matchesAny(rel, governance.securityPaths));
+    const touched = files().filter(item => c.matchesAny(item.relativePath || item.path, governance.securityPaths)).map(item => item.path);
     return { mode: governance.securityReview, required: governance.securityReview !== 'risk-based' || touched.length > 0, touched };
   }
   function bugfixProblem() {
@@ -68,8 +72,16 @@ function context(root, state) {
       (touched.length ? ', touched: ' + touched.join(', ') : '') +
       '). Run PHASE track standard to continue with plan approval.';
   }
+  function promotionProblem() {
+    if (!['bugfix', 'fast'].includes(state.track)) return '';
+    const { productionLines, files } = scope();
+    const limit = state.track === 'bugfix' ? governance.bugfixMaxLines : governance.fastTrackMaxLines;
+    if (productionLines <= limit && files.length <= governance.fastTrackMaxFiles) return '';
+    return 'Change exceeds ' + state.track + ' track limits (' + productionLines + '/' + limit +
+      ' production lines, ' + files.length + '/' + governance.fastTrackMaxFiles + ' files). Moving to standard for plan approval.';
+  }
   function reviewModel() {
-    return c.diffLines(root, state.base, config) < governance.smallChangeLines && !security().touched.length
+    return lines() < governance.smallChangeLines && !security().touched.length
       ? config.models.reviewSmall : config.models.review;
   }
   const activity = () => c.readActivity(root);
@@ -84,6 +96,44 @@ function context(root, state) {
     return rows;
   };
   const testCommand = () => state.commands.test ? 'test' : null;
+  function checkedTest(phase) {
+    const start = c.effectiveEnter(state, phase);
+    const related = ws.relatedCommand(root, state, config);
+    const full = runSince(testCommand(), start).filter(row => row.label !== 'related:test');
+    if (!related) return full.at(-1);
+    const fingerprint = ws.fingerprint(root, state, config, true);
+    return [...full, ...runSince(null, start).filter(row => row.label === 'related:test' &&
+      row.command === related && row.fingerprint === fingerprint)].sort((a, b) => a.ts.localeCompare(b.ts)).at(-1);
+  }
+  function finalTestProblem() {
+    const usedRelated = runSince(null, c.effectiveEnter(state, 'implement')).some(row => row.label === 'related:test');
+    if (!state.commands.test || !state.auto && !usedRelated) return '';
+    const current = ws.fingerprint(root, state, config, true);
+    const run = runSince('test', c.enteredAt(state, 'final')).at(-1);
+    const problem = c.judgeCommandRun('test', run?.phase === 'final' && run.fingerprint === current ? run : null, state.baseline.test);
+    return problem && problem + ' in final. Run CHECK test for the full suite before committing or reporting.';
+  }
+  function autoPause() {
+    if (!state.auto || c.PHASES.indexOf(state.phase) <= c.PHASES.indexOf('approved') || state.phase === 'reported') return '';
+    const budget = budgetProblem();
+    if (budget) return budget;
+    const since = c.effectiveEnter(state, 'implement');
+    const approval = activity().findLast(row => row.ts >= since && typeof row.riskApproved === 'boolean');
+    const agreed = approval?.riskApproved && approval.fingerprint === ws.codeFingerprint(root, state, config);
+    const review = activeSince('agent', 'security-reviewer', since).at(-1);
+    if ((security().touched.length && c.PHASES.indexOf(state.phase) >= c.PHASES.indexOf('review') ||
+        review?.reviewVerdict === 'findings') && (!agreed || approval.ts < (review?.ts || since))) {
+      return 'Auto mode paused for security risk. Ask: Continue the kodforge run despite the reported risk?';
+    }
+    const attempts = c.readJsonl(c.workflow(root, 'test-runs.jsonl')).filter(row => row.ts >= since &&
+      row.phase === 'implement' && (row.label === 'cmd:test' || row.label === 'related:test') && !row.reusedFrom);
+    const recent = attempts.slice(Math.max(attempts.findLastIndex(row => row.exitCode === 0),
+      agreed ? attempts.findLastIndex(row => row.ts <= approval.ts) : -1) + 1);
+    if (recent.length >= config.escalateAfterFailedLoops) {
+      return 'Auto mode paused after ' + recent.length + ' failed test attempts. Ask: Continue the kodforge run despite the reported risk?';
+    }
+    return '';
+  }
   function failingTestRuns() {
     const start = c.effectiveEnter(state, 'tests');
     const requirements = Object.entries(c.requirementSnapshot(root));
@@ -95,28 +145,42 @@ function context(root, state) {
   function testsChangedSinceRed() {
     const red = failingTestRun(failingTestRuns());
     return red?.testFiles ? c.changedBetween(red.testFiles,
-      c.testHarness(root, state, config, { includeTests: true })) : [];
+      ws.harness(root, state, config, { includeTests: true })) : [];
   }
   function failingTestProblem(runs) {
     return runs.length ? c.redProblem(runs.at(-1), state.baseline.test) || 'Record a failing test run in tests before implementation; run CHECK test.'
       : 'Record a failing test run in tests before implementation; run CHECK test.';
   }
-  const locks = () => config.dependencyPolicy.enabled ? c.lockfileViolations(root,
-    new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm, config) : [];
+  const locks = () => config.dependencyPolicy.enabled ? ws.repositories(root, state).flatMap(repo => c.lockfileViolations(repo.root,
+    new RegExp(config.dependencyPolicy.registryPattern, 'i'), config.dependencyPolicy.approved.npm, config)) : [];
   const plan = () => fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
-  const section = (doc, name) => {
-    const lines = doc.split(/\r?\n/);
-    const start = lines.findIndex(line => line.trim() === '## ' + name);
-    if (start < 0) return '';
-    const end = lines.findIndex((line, i) => i > start && /^#{1,2}\s/.test(line));
-    return lines.slice(start + 1, end < 0 ? undefined : end).join('\n');
-  };
   function writeProblem() {
-    const before = c.loadSnapshot(root);
-    const after = c.snapshot(root, config);
-    const paths = c.phaseExitPaths(root, state, config, before, after);
-    return paths.length ? ['Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ') +
-      '. Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).'] : [];
+    const problems = [];
+    const outside = [];
+    const paths = ws.repositories(root, state).flatMap(repo => {
+      const before = repo.key ? state.repositorySnapshots?.[repo.key] || {} : c.loadSnapshot(root);
+      const after = c.snapshot(repo.root, config);
+      const finalHead = repo.key ? state.repositoryFinalHeads?.[repo.key] : state.finalHead;
+      if (repo.key && (fs.realpathSync(repo.root) !== repo.root || c.repoRoot(repo.root) !== repo.root ||
+          c.git(repo.root, ['symbolic-ref', '-q', 'HEAD'])?.trim() !== repo.branch ||
+          (state.phase !== 'final' && state.phase !== 'reported' &&
+            c.git(repo.root, ['rev-parse', 'HEAD'])?.trim() !== (state.repositoryHeads?.[repo.key] || repo.base)))) {
+        problems.push('Approved repository changed checkout: ' + repo.key + '. Restore its approved checkout or reapprove the plan.');
+      }
+      const forbidden = c.phaseExitPaths(repo.root, { ...state, finalHead }, config, before, after);
+      if (c.PHASES.indexOf(state.phase) >= c.PHASES.indexOf('approved')) {
+        for (const rel of c.changedBetween(before, after)) {
+          if (!c.isWorkflow(rel) &&
+              !ws.scoped(state, config, ws.qualified(repo, rel)) &&
+              !(state.phase === 'final' && !forbidden.includes(rel))) outside.push(ws.qualified(repo, rel));
+        }
+      }
+      return forbidden.map(rel => ws.qualified(repo, rel));
+    });
+    if (paths.length) problems.push('Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ') +
+      '. Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).');
+    if (outside.length) problems.push('Outside approved scope: ' + outside.join(', ') + '. Return to plan and get developer approval.');
+    return problems;
   }
   const currentPlanApproval = () => planApproval(activity(), phaseStart());
   const approvals = () => hasPlanApproval(activity(), phaseStart(), c.approvalHashes(root, state));
@@ -143,17 +207,23 @@ function context(root, state) {
     const sinceImplement = c.effectiveEnter(state, 'implement');
     problems.push(...approvedPlanProblems(target));
     if (target === 'approved') {
+      if (state.track !== 'bugfix') {
+        try { ws.approvedRepos(root, plan()); } catch (error) { problems.push(error.message); }
+        if (state.auto && !ws.entries(plan(), 'Write scope').length) {
+          problems.push('Auto mode requires an explicit ## Write scope in the plan before approval.');
+        }
+      }
       if (state.track === 'bugfix') {
         if (!state.commands.test) problems.push('Run PHASE commands set test "<command>", then CHECK --baseline.');
         if (!state.baseline.test) problems.push('Run CHECK --baseline to record a baseline for test.');
       } else if (state.greenfield) {
-        if (enforced && !approvals()) problems.push(approvalProblem());
+        if ((enforced || state.auto) && !approvals()) problems.push(approvalProblem());
         const stack = section(plan(), 'Stack and structure')
           .replace(/^Green-field: language\/framework, test runner, directory layout and the files scaffold creates\. Existing repositories: n\/a\.\s*$/im, '');
         if (stack.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Stack and structure section; edit ' +
           c.relative(root, planPath(root, state)) + ' and run PHASE set approved.');
       } else {
-        if (enforced && !approvals()) problems.push(approvalProblem());
+        if ((enforced || state.auto) && !approvals()) problems.push(approvalProblem());
         const consumers = section(plan(), 'Consumers').split('\n').filter(line =>
           !/^\s*\|?\s*Thing that changes\s*\|/i.test(line)).join('');
         if (consumers.replace(/[\s|-]/g, '').length < 20) problems.push('Plan needs a filled ## Consumers section; edit ' +
@@ -187,19 +257,20 @@ function context(root, state) {
       if (!failingTestRun(runs)) problems.push(failingTestProblem(runs));
     }
     if (['implement', 'final'].includes(target)) {
-      for (const marker of c.addedSkipMarkers(root, state.base, config)) {
-        problems.push('New skip/only marker in ' + marker.path + ':' + marker.line + ': ' +
+      for (const repo of ws.repositories(root, state)) for (const marker of c.addedSkipMarkers(repo.root, repo.base, config)) {
+        problems.push('New skip/only marker in ' + ws.qualified(repo, marker.path) + ':' + marker.line + ': ' +
           marker.text.trim().slice(0, 80) + '. Remove it, or ask the developer and use --force with their reason.');
       }
     }
     if (state.testHarness && ['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
-      const changed = c.changedBetween(state.testHarness.files, c.testHarness(root, state, config));
+      const changed = c.changedBetween(state.testHarness.files, ws.harness(root, state, config));
       if (changed.length) problems.push('Test setup changed after tests were frozen: ' + changed.join(', ') +
         '. Undo it, or return to tests (PHASE set tests).');
     }
     if (['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
       const phase = ({ run: 'refactor', verify: 'review', final: 'docs' })[target] || 'implement';
-      const problem = c.judgeCommandRun('test', runSince(testCommand(), c.effectiveEnter(state, phase)).at(-1), state.baseline.test);
+      const run = checkedTest(phase);
+      const problem = c.judgeCommandRun('test', run, run?.label === 'related:test' ? null : state.baseline.test);
       if (problem) problems.push(problem + ' since ' + phase + '. Fix the failure or run CHECK test after finishing ' + phase + '.');
     }
     const checkReviews = ['verify', 'final'].includes(target) && enforced;
@@ -224,7 +295,7 @@ function context(root, state) {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
       const wrongModel = verifier && modelProblem(verifier, expected);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
-      else if (verifier.fingerprint !== c.codeFingerprint(root, config)) problems.push('Code changed after requirements-verifier; rerun it.');
+      else if (verifier.fingerprint !== ws.codeFingerprint(root, state, config)) problems.push('Code changed after requirements-verifier; rerun it.');
       else if (wrongModel) problems.push(wrongModel);
       else if (verifier.verificationError || !verifier.verification) {
         const reason = verifier.verificationError || 'missing block';
@@ -248,13 +319,14 @@ function context(root, state) {
     if (['review', 'final'].includes(target)) problems.push(...locks());
     if (target === 'final') {
       for (const name of Object.keys(state.commands)) {
+        if (name === 'test') continue;
         const problem = c.judgeCommandRun(name, runSince(name, c.effectiveEnter(state, 'docs')).at(-1), state.baseline[name]);
         if (problem && !problems.some(text => text.startsWith(name + ':'))) {
           problems.push(problem + ' since docs. Fix the failure or run CHECK ' + name + ' after updating docs.');
         }
       }
       const deletions = section(plan(), 'Deletions');
-      for (const item of c.scopeFiles(root, state.base, config)) {
+      for (const item of files()) {
         if (item.status === 'D' && state.track === 'bugfix') {
           problems.push('bugfix track cannot delete files; run PHASE track standard');
         } else if (item.status === 'D' && !deletions.split(/\r?\n/).some(line =>
@@ -265,13 +337,17 @@ function context(root, state) {
         }
       }
     }
-    if (target === 'reported' && !fs.existsSync(c.workflow(root, c.reportName(state)))) {
-      problems.push('Write ' + c.relative(root, c.workflow(root, c.reportName(state))) + ' before running PHASE set reported.');
+    if (target === 'reported') {
+      const problem = finalTestProblem();
+      if (problem) problems.push(problem);
+      if (!fs.existsSync(c.workflow(root, c.reportName(state)))) {
+        problems.push('Write ' + c.relative(root, c.workflow(root, c.reportName(state))) + ' before running PHASE set reported.');
+      }
     }
     return problems;
   }
-  return { root, state, config, governance, scope, security, bugfixProblem, budgetStatus, budgetProblem, reviewModel, phaseStart, ask, refactorSkip, lightReopen,
-    activeSince, writeProblem, problemFor };
+  return { root, state, config, governance, scope, security, bugfixProblem, promotionProblem, budgetStatus, budgetProblem, autoPause, reviewModel, phaseStart, ask, refactorSkip, lightReopen,
+    activeSince, writeProblem, problemFor, finalTestProblem };
 }
 
 module.exports = { context, hasPlanApproval };

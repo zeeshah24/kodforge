@@ -1257,15 +1257,15 @@ test('bugfix verification requires code review after entering review', () => {
   refused(r.phase('set', 'final'), /Run code-reviewer since review/);
 });
 
-test('bugfix eligibility reports the 50-line cap and track standard returns to plan', () => {
+test('oversized bugfix moves to standard plan approval automatically', () => {
   const r = repo();
   bugfixToImplement(r);
   put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
   okay(r.check('test'));
-  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines.*now 60 lines/);
   const status = JSON.parse(okay(r.phase('status')));
   assert.ok(status.blockingNextPhase.some(problem => /Bugfix track allows at most 50 production lines.*now 60 lines/.test(problem)));
-  const standard = r.advance('track', 'standard');
+  const standard = r.advance('set', 'review');
+  assert.match(standard.trackPromotion, /60\/50 production lines/);
   assert.equal(standard.track, 'standard');
   assert.equal(standard.phase, 'plan');
   assert.equal(fs.existsSync(path.join(r.cwd, 'tests/red.spec.js')), true);
@@ -1277,8 +1277,7 @@ test('track standard preserves a pre-switch bugfix failure but not a standard pr
   bugfixToImplement(r);
   put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
   okay(r.check('test'));
-  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines/);
-  r.advance('track', 'standard');
+  assert.equal(r.advance('set', 'review').track, 'standard');
   r.plan();
   r.approve();
   const approved = r.advance('set', 'approved');
@@ -1321,6 +1320,127 @@ test('bugfix and light tracks are exclusive; track standard requires bugfix mode
   refused(r.phase('init', 'fixture', '--bugfix', '--light'), /--bugfix and --light/);
   r.init();
   refused(r.phase('track', 'standard'), /only allowed from bugfix track/);
+});
+
+test('light track promotes when its configured file limit is exceeded', () => {
+  const r = repo({ governance: { fastTrackMaxFiles: 1 } });
+  r.init('--light');
+  r.configured();
+  r.enterPlan();
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  const promoted = r.advance('set', 'implement');
+  assert.equal(promoted.track, 'standard');
+  assert.equal(promoted.phase, 'plan');
+  assert.match(promoted.trackPromotion, /2\/1 files/);
+});
+
+test('auto runs with one plan approval and pauses for scope or repeated test failures', () => {
+  const r = repo({ escalateAfterFailedLoops: 2, governance: { enforceActivity: false } });
+  assert.equal(r.init('--auto', '--bugfix').track, 'standard');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Write scope\n- app.js\n- tests/red.spec.js\n');
+  refused(r.phase('set', 'approved'), /Developer plan approval/);
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  denied(r.hook('plan-gate', 'Edit', { file_path: 'old.js' }));
+  put(r.cwd, 'old.js', '// not approved\n');
+  refused(r.phase('set', 'run'), /Outside approved scope: old.js/);
+  put(r.cwd, 'old.js', '// old\n');
+  refused(r.check('test', '--rerun'), /AssertionError/);
+  refused(r.check('test', '--rerun'), /AssertionError/);
+  assert.match(r.advance('status').autoPause, /2 failed test attempts/);
+  r.hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Continue the kodforge run despite the reported risk?': 'Continue' } });
+  assert.equal(r.advance('status').autoPause, undefined);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# report');
+  r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+  denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  okay(r.check('test'));
+  allowed(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'auto final');
+  assert.equal(r.advance('set', 'reported').phase, 'reported');
+});
+
+test('additional repositories are writable only after frozen approval and join phase evidence', () => {
+  const r = repo();
+  const extra = repo();
+  const other = repo();
+  const key = core.relative(r.cwd, extra.cwd);
+  r.init();
+  r.configured();
+  r.enterPlan();
+  denied(r.hook('plan-gate', 'Write', { file_path: path.join(extra.cwd, 'docs/plans/example.md') }));
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Additional repositories\n- ' + key + '\n');
+  r.approve();
+  assert.equal(r.advance('set', 'approved').approvedPlan.repositories[0].key, key);
+  r.advance('set', 'tests');
+  allowed(r.hook('plan-gate', 'Write', { file_path: path.join(extra.cwd, 'tests/extra.spec.js') }));
+  denied(r.hook('plan-gate', 'Write', { file_path: path.join(other.cwd, 'tests/extra.spec.js') }));
+  denied(r.hook('plan-gate', 'Bash', { command: 'git -C "' + other.cwd + '" add app.js' }));
+  denied(r.hook('plan-gate', 'Bash', { command: 'cd "' + other.cwd + '" && touch surprise.js' }));
+  put(extra.cwd, 'tests/extra.spec.js', '// extra');
+  put(extra.cwd, 'app.js', '// forbidden in tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  refused(r.phase('set', 'implement'), /Forbidden phase-exit changes in tests: .*app.js/);
+  put(extra.cwd, 'app.js', 'module.exports = false;\n');
+  r.advance('set', 'implement');
+  assert.ok(r.advance('scope').files.some(item => item.path === key + '/tests/extra.spec.js'));
+});
+
+test('auto pauses on security-sensitive scope even when routine activity checks are disabled', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  r.init('--auto');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Write scope\n- app.js\n- src/auth/service.js\n- tests/red.spec.js\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  put(r.cwd, 'src/auth/service.js', '// security-sensitive path\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  refused(r.phase('set', 'verify'), /paused for security risk/);
+  r.hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Continue the kodforge run despite the reported risk?': 'Continue' } });
+  assert.equal(r.advance('set', 'verify').phase, 'verify');
+});
+
+test('related checks select mapped commands, reuse unchanged results, and fall back when unmapped', () => {
+  const related = 'node -e "console.log(\'RELATED\')"';
+  const r = repo({ relatedTests: { 'app.js': related, 'tests/**': related } });
+  r.toImplement();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  assert.match(okay(r.check('test', '--related')), /^RELATED/m);
+  assert.match(okay(r.check('test', '--related')), /reused related:test result/);
+  refused(cli(r.cwd, 'run-tests', ['--related', '--', 'echo fake']), /exact configured mapping/);
+  put(r.cwd, 'app.js', 'module.exports = true; // changed\n');
+  assert.match(okay(r.check('test', '--related')), /^RELATED/m);
+  assert.equal(r.advance('set', 'run').phase, 'run');
+  put(r.cwd, 'old.js', '// unmapped\n');
+  assert.match(okay(r.check('test', '--related')), /running the configured full test suite/);
 });
 
 test('budget blocks forward moves at the cap but permits backward moves', () => {

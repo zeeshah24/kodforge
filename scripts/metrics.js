@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const c = require('./core');
+const ws = require('./workspace');
 const { estimateRun, transcriptFiles } = require('./cost');
 
 const round = value => Math.round(value * 100) / 100;
@@ -90,7 +91,7 @@ function costMetrics(estimate) {
   };
 }
 function countTests(rows) {
-  const testRuns = rows.filter(row => ['test', 'cmd:test'].includes(row.label));
+  const testRuns = rows.filter(row => ['test', 'cmd:test', 'related:test'].includes(row.label) && !row.reusedFrom);
   const runs = {};
   for (const row of testRuns) runs[row.phase] = (runs[row.phase] || 0) + 1;
   return { testRuns, runs };
@@ -122,7 +123,7 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
   const firstPassing = implementationRuns.findIndex(run => run.exitCode === 0);
   const implementLoops = implementationRuns.slice(0, firstPassing < 0 ? undefined : firstPassing)
     .filter(run => run.exitCode !== 0).length;
-  const scope = c.scopeFiles(root, state.base, config);
+  const scope = ws.changedFiles(root, state, config);
   const requirementIds = c.requirementIds(root);
   const requirementSet = new Set(requirementIds);
   const planText = fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
@@ -144,7 +145,7 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
     state.finalHead !== c.git(root, ['rev-parse', 'HEAD'])?.trim();
   const estimate = estimateRun(root, state, config);
   const gates = c.readJsonl(c.workflow(root, 'gate-log.jsonl'));
-  const securityPathsTouched = scope.map(item => item.path).filter(rel => c.matchesAny(rel, config.governance.securityPaths));
+  const securityPathsTouched = scope.filter(item => c.matchesAny(item.relativePath || item.path, config.governance.securityPaths)).map(item => item.path);
   return {
     schemaVersion: 1,
     run: { feature: state.feature, story: state.story || '', track: state.track, greenfield: !!state.greenfield,
@@ -153,13 +154,13 @@ function buildMetrics(root, state, config = c.loadConfig(root)) {
       ...waiting },
     cost: costMetrics(estimate),
     tests: { runs: testData.runs, redFirst: testsBeforeImplement.length > 0, implementLoops,
-      testFilesChanged: scope.filter(item => c.isTestPath(item.path, config)).length },
+      testFilesChanged: scope.filter(item => c.isTestPath(item.relativePath || item.path, config)).length },
     agentModels,
     escalations: agents.filter(item => item.name === 'implementer' &&
       item.model === config.models.implementEscalation).length,
     gates: { blocks: gates.length, overrides: (state.overrides || []).length,
       skips: Object.fromEntries((state.skips || []).map(item => [item.phase, item.reason])), reopens: (state.reopens || []).length },
-    scope: { filesChanged: scope.length, productionLines: c.diffLines(root, state.base, config), securityPathsTouched },
+    scope: { filesChanged: scope.length, productionLines: ws.diffLines(root, state, config), securityPathsTouched },
     requirements: { total: requirementIds.length, withPlannedTests,
       coveragePct: requirementIds.length ? Math.round(100 * withPlannedTests / requirementIds.length) : null,
       verifiedDone,
