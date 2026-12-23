@@ -29,6 +29,10 @@ c.main(async () => {
   if (note) console.error('kodforge: ' + note);
   const label = exact ? 'cmd:' + exact : requestedLabel.replace(/^cmd:/, 'manual:');
   const ts = new Date().toISOString();
+  const redContext = state.phase === 'tests' && (label === 'cmd:test' || !test) ? {
+    requirements: c.requirementSnapshot(root),
+    testFiles: c.testHarness(root, state, config, { includeTests: true })
+  } : {};
   let tail = '';
   const failureLines = [];
   function stream(readable, writable) {
@@ -60,7 +64,10 @@ c.main(async () => {
   const signature = failureLines.sort().slice(0, 1000);
   const latest = c.readState(root);
   if (latest.history[0].ts !== state.history[0].ts) throw new Error('Workflow changed while the command ran; results were not recorded.');
-  c.appendJsonl(c.workflow(root, 'test-runs.jsonl'), { ts, phase: state.phase, label, note, cwd: root, command, exitCode, signature, tail });
+  c.appendJsonl(c.workflow(root, 'test-runs.jsonl'), {
+    ts, phase: state.phase, label, note, cwd: root, command, exitCode, signature, tail,
+    ...(exitCode ? redContext : {})
+  });
   if (baseline && latest.commands[exact] === state.commands[exact]) {
     latest.baseline[exact] = { command, exitCode, signature, ts };
     c.writeState(root, latest);

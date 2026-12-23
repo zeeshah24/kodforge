@@ -534,6 +534,111 @@ test('red gate refuses baseline-only failures and accepts an additional failure 
   assert.equal(r.advance('set', 'implement').phase, 'implement');
 });
 
+test('returning to tests keeps red evidence and exposes edited and removed tests to review', () => {
+  const r = repo();
+  r.toTests(false, '- R1: Preserve behavior.\n');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  put(r.cwd, 'tests/other.spec.js', '// another test');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// corrected test');
+  fs.rmSync(path.join(r.cwd, 'tests/other.spec.js'));
+  okay(r.check('test'));
+  r.advance('set', 'implement');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  assert.deepEqual(r.advance('scope').testsChangedSinceRed, ['tests/other.spec.js', 'tests/red.spec.js']);
+});
+
+test('re-approval keeps red evidence only for requirements covered by the earlier run', () => {
+  const r = repo();
+  const requirements = '- R1: Preserve behavior.\n';
+  r.toImplement(false, requirements);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  const reapprove = text => {
+    r.advance('set', 'plan');
+    put(r.cwd, '.kodforge/requirements.md', text);
+    r.plan('| app export | check-fixture.js:1 | clarify implementation |');
+    r.approve();
+    r.advance('set', 'approved');
+    r.advance('set', 'tests');
+    okay(r.check('test'));
+  };
+  reapprove('# Requirements\n\n' + requirements);
+  r.advance('set', 'implement');
+  reapprove('- R1: Preserve the updated behavior.\n');
+  refused(r.phase('set', 'implement'), /a red run must fail/);
+  reapprove(requirements + '- R2: Cover a new case.\n');
+  refused(r.phase('set', 'implement'), /a red run must fail/);
+  put(r.cwd, 'tests/new-failure.spec.js', '// R2');
+  refused(r.check('test'), /new diagnostic/);
+  r.advance('set', 'implement');
+});
+
+test('SubagentStop records the completed background verifier and its code fingerprint', () => {
+  const r = repo();
+  r.toVerify();
+  put(r.cwd, '.kodforge/agent.jsonl', [
+    { type: 'assistant', message: { content: [{ type: 'text', text: verificationBlock({}, ['earlier']) }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: verificationBlock() }] } },
+    { type: 'user', message: { content: 'not the answer' } }
+  ].map(item => JSON.stringify(item)).join('\n'));
+  const event = (eventName, type, id, extra) => r.hook('log-activity', undefined, {}, {}, {
+    hook_event_name: eventName, agent_type: type, agent_id: id, ...extra
+  });
+  const agentInput = { subagent_type: 'kodforge:requirements-verifier' };
+  event('SubagentStart', agentInput.subagent_type, 'verifier');
+  r.hook('log-activity', 'Agent', agentInput, { status: 'async_launched', agentId: 'verifier' });
+  refused(r.phase('set', 'docs'), /Run requirements-verifier since implement/);
+  event('SubagentStop', 'reviewer', 'reviewer', { last_assistant_message: 'Review complete.' });
+  assert.equal(core.readActivity(r.cwd).at(-1).answer, 'Review complete.');
+  event('SubagentStop', agentInput.subagent_type, 'verifier', {
+    agent_transcript_path: path.join(r.cwd, '.kodforge/agent.jsonl')
+  });
+  const completed = core.readActivity(r.cwd).at(-1);
+  assert.equal(completed.agentId, 'verifier');
+  assert.equal(completed.answer, verificationBlock());
+  assert.equal(completed.fingerprint, core.codeFingerprint(r.cwd));
+  r.hook('log-activity', 'Agent', agentInput, { status: 'completed', agentId: 'verifier' });
+  put(r.cwd, 'app.js', 'module.exports = true; // edited after completion\n');
+  refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
+  event('SubagentStart', 'requirements-verifier', 'updated');
+  put(r.cwd, 'app.js', 'module.exports = true; // edited during verification\n');
+  event('SubagentStop', 'requirements-verifier', 'updated', { last_assistant_message: verificationBlock() });
+  r.hook('log-activity', 'Agent', agentInput, { status: 'completed', agentId: 'updated', result: verificationBlock() });
+  r.hook('log-activity', 'Agent', agentInput, verificationBlock());
+  refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
+  event('SubagentStart', 'requirements-verifier', 'updated');
+  event('SubagentStop', 'requirements-verifier', 'updated', { last_assistant_message: verificationBlock() });
+  r.advance('set', 'docs');
+});
+
+test('SubagentStop uses the delivered SubagentHandback report rather than closing text', () => {
+  const r = repo();
+  r.toVerify();
+  const agent = { session_id: 'session', agent_type: 'kodforge:requirements-verifier', agent_id: 'verifier' };
+  r.hook('log-activity', undefined, {}, {}, { ...agent, hook_event_name: 'SubagentStart' });
+  r.hook('log-activity', 'SubagentHandback', { message: verificationBlock() }, {}, {
+    ...agent, hook_event_name: 'PostToolUse'
+  });
+  r.hook('log-activity', 'SubagentHandback', { message: 'Another agent’s report.' }, {}, {
+    ...agent, agent_id: 'other', hook_event_name: 'PostToolUse'
+  });
+  r.hook('log-activity', undefined, {}, {}, {
+    ...agent, hook_event_name: 'SubagentStop', last_assistant_message: 'Report sent.'
+  });
+  assert.equal(core.readActivity(r.cwd).at(-1).answer, verificationBlock());
+  r.hook('log-activity', undefined, {}, {}, { ...agent, hook_event_name: 'SubagentStart' });
+  r.hook('log-activity', undefined, {}, {}, {
+    ...agent, hook_event_name: 'SubagentStop', last_assistant_message: verificationBlock({}, ['new result'])
+  });
+  assert.deepEqual(core.readActivity(r.cwd).at(-1).verification.unresolved, ['new result']);
+  r.advance('set', 'docs');
+});
+
 test('requirements verifier parser validates the last block and result text shapes', () => {
   const valid = verificationBlock({ R1: 'DONE', R2: 'partial' });
   assert.deepEqual(core.parseVerification(valid), { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });
@@ -1033,6 +1138,32 @@ test('reopen restricts phase and target, versions report and archives finished r
   assert.equal(JSON.parse(fs.readFileSync(path.join(other.cwd, '.kodforge-fixture/state.json'))).closed.unfinished, false);
 });
 
+test('final permits an approved commit of CRLF files and retains red evidence on reopening to tests', () => {
+  const r = repo();
+  put(r.cwd, '.gitattributes', '*.js text eol=crlf\n');
+  r.git('add', '.gitattributes');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'configure CRLF');
+  const contents = 'module.exports = true;\r\n';
+  r.toRun();
+  put(r.cwd, 'app.js', contents);
+  r.advance('set', 'review'); okay(r.check('test'));
+  r.skill('code-review'); r.skill('security-review'); r.advance('set', 'verify');
+  r.agent('requirements-verifier', undefined, verificationBlock()); r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# Report');
+  r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'approved final commit');
+  assert.equal(fs.readFileSync(path.join(r.cwd, 'app.js'), 'utf8'), contents);
+  assert.equal(r.git('show', 'HEAD:app.js'), 'module.exports = true;\n');
+  r.advance('set', 'reported');
+  r.advance('reopen', 'correct a test', '--to', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// corrected test');
+  okay(r.check('test'));
+  r.advance('set', 'implement');
+  assert.deepEqual(r.advance('scope').testsChangedSinceRed, ['tests/red.spec.js']);
+});
+
 test('bugfix track skips planning, keeps test-first gates and reopens on the same track', () => {
   const standard = repo();
   assert.equal(standard.init().track, 'standard');
@@ -1227,7 +1358,7 @@ test('plan-gate edit refusals name the file kind and next step', () => {
   test.toImplement();
   const testReason = JSON.parse(test.hook('plan-gate', 'Edit', { file_path: 'tests/red.spec.js' }))
     .hookSpecificOutput.permissionDecisionReason.replace(/^kodforge: /, '');
-  assert.equal(testReason, 'implement cannot write tests/red.spec.js (test file). Tests are frozen after the tests phase; if the test is wrong, return to tests with PHASE set tests and record a new failing run.');
+  assert.equal(testReason, 'implement cannot write tests/red.spec.js (test file). Tests are frozen after the tests phase; if the test is wrong, return to tests with PHASE set tests and flag the edits for review.');
 
   const docs = repo();
   docs.init(); docs.enterPlan(); docs.plan();
@@ -1455,6 +1586,12 @@ test('hook errors deny guard calls and report or open other hook failures', () =
   });
   assert.equal(activity.status, 2, activity.stdout + activity.stderr);
   assert.match(activity.stderr, /evidence was not recorded/);
+  const subagentStop = cli(evidence.cwd, 'log-activity', [], {
+    cwd: evidence.cwd, hook_event_name: 'SubagentStop', agent_type: 'reviewer',
+    agent_id: 'reviewer', last_assistant_message: 'Review done.'
+  });
+  assert.equal(subagentStop.status, 1, subagentStop.stdout + subagentStop.stderr);
+  assert.match(subagentStop.stderr, /evidence was not recorded/);
 
   const stop = repo();
   stop.init();

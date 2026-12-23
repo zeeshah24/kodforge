@@ -4,6 +4,12 @@ Notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Background (async) subagents: a `SubagentStop` hook saves the final answer and code fingerprint, so a finished requirements-verifier is no longer reported as missing.
+- Returning to tests keeps the earlier failing run when no requirements were added or changed; tests edited since that run are listed for reviewers.
+- Windows: committed files with CRLF line endings no longer show as forbidden phase-exit changes in final.
+
 ## [0.3.0] - 2026-12-21
 
 ### Added

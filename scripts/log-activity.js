@@ -3,10 +3,52 @@
 const c = require('./core');
 const { hook } = require('./shell');
 
-hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, root, state) => {
+function agentEvidence(root, name, result, model, agentId, start, requireStart = false) {
+  const evidence = { kind: 'agent', name, model: model || null, fingerprint: c.codeFingerprint(root),
+    ...(agentId ? { agentId } : {}) };
+  if (name === 'requirements-verifier') {
+    if ((start || requireStart) && evidence.fingerprint !== start?.fingerprint) evidence.fingerprint = null;
+    try { evidence.verification = c.parseVerification(result); }
+    catch (error) { evidence.verificationError = (error.message || 'invalid answer').slice(0, 120); }
+  }
+  return evidence;
+}
+
+function finalAnswer(message, transcript) {
+  if (typeof message === 'string' && message.trim()) return message;
+  if (!transcript) return '';
+  const last = c.readJsonl(transcript).findLast(entry => entry?.type === 'assistant' &&
+    c.resultText(entry.message?.content).trim());
+  return c.resultText(last?.message?.content);
+}
+
+hook((event, cwd, root, state) => {
   if (!state || state.phase === 'reported') return;
-  const row = { ts: new Date().toISOString(), phase: state.phase };
-  if (tool === 'AskUserQuestion') {
+  const { tool_name: tool, tool_input: input = {}, tool_response: result } = event;
+  const row = { ts: new Date().toISOString(), phase: state.phase, sessionId: event.session_id };
+  function agentRun(agentId) {
+    if (!agentId) return [];
+    const rows = c.readActivity(root).filter(item => item.sessionId === event.session_id && item.agentId === agentId);
+    return rows.slice(Math.max(0, rows.findLastIndex(item => item.kind === 'agent-start')));
+  }
+  if (event.hook_event_name === 'SubagentStart') {
+    if (!event.agent_id || !event.agent_type) return;
+    const name = event.agent_type.split(':').at(-1);
+    Object.assign(row, { kind: 'agent-start', name, agentId: event.agent_id });
+    if (name === 'requirements-verifier') row.fingerprint = c.codeFingerprint(root);
+  } else if (event.hook_event_name === 'SubagentStop') {
+    if (!event.agent_type) return;
+    const name = event.agent_type.split(':').at(-1);
+    const run = agentRun(event.agent_id);
+    const handback = run.findLast(item => item.kind === 'agent-handback');
+    const answer = handback?.answer ?? finalAnswer(event.last_assistant_message, event.agent_transcript_path);
+    if (!answer) return;
+    const start = run.find(item => item.kind === 'agent-start' && item.name === name);
+    Object.assign(row, agentEvidence(root, name, answer, null, event.agent_id, start, true), { answer });
+  } else if (tool === 'SubagentHandback') {
+    if (!event.agent_id || typeof input.message !== 'string' || !input.message.trim()) return;
+    Object.assign(row, { kind: 'agent-handback', agentId: event.agent_id, answer: input.message });
+  } else if (tool === 'AskUserQuestion') {
     if (!result || typeof result !== 'object' || Array.isArray(result) ||
         ![Object.prototype, null].includes(Object.getPrototypeOf(result)) || Object.hasOwn(result, 'afkTimeoutMs')) return;
     const answers = result.answers;
@@ -29,11 +71,19 @@ hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, r
     const name = input.subagent_type.split(':').at(-1);
     if (typeof result === 'string' ? name !== 'requirements-verifier'
       : result?.status && result.status !== 'completed') return;
-    Object.assign(row, { kind: 'agent', name, model: input.model || null,
-      fingerprint: c.codeFingerprint(root) });
-    if (name === 'requirements-verifier') {
-      try { row.verification = c.parseVerification(result); }
-      catch (error) { row.verificationError = (error.message || 'invalid answer').slice(0, 120); }
+    const agentId = result?.agentId ?? result?.agent_id;
+    const run = agentRun(agentId);
+    const start = run.find(item => item.kind === 'agent-start' && item.name === name);
+    const stopped = run.findLast(item => item.kind === 'agent' && item.name === name && item.answer !== undefined);
+    if (!start && !stopped && name === 'requirements-verifier' && c.readActivity(root).some(item =>
+      item.kind === 'agent-start' && item.name === name && item.sessionId === event.session_id &&
+      item.phase === state.phase)) return;
+    if (stopped && !stopped.verificationError) {
+      if (!input.model || stopped.model === input.model) return;
+      Object.assign(row, stopped, { model: input.model });
+    } else {
+      Object.assign(row, agentEvidence(root, name, result, input.model, agentId, start));
+      if (stopped) Object.assign(row, { ts: stopped.ts, phase: stopped.phase, fingerprint: stopped.fingerprint });
     }
   } else return;
   c.appendActivity(root, row);

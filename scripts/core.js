@@ -65,7 +65,7 @@ function snapshot(root, config = loadConfig(root)) {
     if (!stat) return [rel, 'DELETED'];
     if (stat.isSymbolicLink()) return [rel, git(root, ['hash-object', '--stdin'], fs.readlinkSync(file))?.trim()];
     if (stat.isDirectory()) return [rel, git(file, ['rev-parse', 'HEAD'])?.trim() || 'DIRECTORY'];
-    const hash = git(root, ['hash-object', '--no-filters', '--', rel]);
+    const hash = git(root, ['hash-object', '--', rel]);
     if (hash === null) throw new Error('Could not hash ' + rel);
     return [rel, hash.trim()];
   }));
@@ -153,14 +153,26 @@ function approvalHashes(root, state) {
   const hash = file => fs.existsSync(file) ? createHash('sha1').update(fs.readFileSync(file)).digest('hex') : 'MISSING';
   return { planHash: hash(planFile), requirementsHash: hash(requirementsFile) };
 }
-function requirementIds(root) {
+function requirementSnapshot(root) {
   const file = workflow(root, 'requirements.md');
-  if (!fs.existsSync(file)) return [];
-  const ids = [...fs.readFileSync(file, 'utf8')
-    .matchAll(/^\s*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|#{1,6}\s+|\|\s*)?(?:\*\*|__|`)?(R\d+)\b/gim)]
-    .map(([, id]) => id.toUpperCase());
-  return [...new Set(ids)].sort();
+  const requirements = {};
+  if (!fs.existsSync(file)) return requirements;
+  let current;
+  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const entry = /^[ \t]*(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+|#{1,6}\s+|\|\s*)?(?:\*\*|__|`)?(R\d+)\b(.*)$/i.exec(line);
+    if (entry) {
+      const id = entry[1].toUpperCase();
+      current = requirements[id] ||= [];
+      current.push(entry[2].replace(/^(?:\*\*|__|`)/, '').trim());
+    } else if (current && /^\s+\S/.test(line)) {
+      current[current.length - 1] += '\n' + line.trim();
+    } else if (line.trim()) {
+      current = undefined;
+    }
+  }
+  return requirements;
 }
+const requirementIds = root => Object.keys(requirementSnapshot(root)).sort();
 const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
 function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
@@ -313,7 +325,7 @@ function addedSkipMarkers(root, base, config = defaults) {
   }
   return hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
 }
-function testHarness(root, state, config = defaults) {
+function testHarness(root, state, config = defaults, { includeTests = false } = {}) {
   const commandTokensFrom = command => String(command || '').split(/\s+/)
     .map(token => token.replace(/^['"]|['"]$/g, '')).filter(Boolean);
   const commandTokens = Object.values(state.commands || {}).flatMap(commandTokensFrom);
@@ -341,7 +353,9 @@ function testHarness(root, state, config = defaults) {
     }
   };
   for (const rel of listedFiles) {
-    if (!isWorkflow(rel) && matchesAny(rel, config.testHarnessPaths || [], '')) files.add(rel);
+    if (!isWorkflow(rel) && (matchesAny(rel, config.testHarnessPaths || [], '') ||
+        includeTests && isTestPath(rel, config) &&
+          (trackedFiles.has(rel) || !matchesAny(rel, config.ignoreUntracked || [], '')))) files.add(rel);
   }
   addCommandFiles(testTokens);
   const commandKeys = new Set(commandTokens);
@@ -411,7 +425,7 @@ function testHarness(root, state, config = defaults) {
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
   isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
-  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementIds, askedSince,
+  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, askedSince,
   failureLine, failureSignature, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
   isTestPath, addedSkipMarkers, testHarness });

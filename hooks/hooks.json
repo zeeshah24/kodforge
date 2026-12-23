@@ -47,7 +47,33 @@
         ]
       },
       {
-        "matcher": "Agent|Task|Skill|AskUserQuestion",
+        "matcher": "Agent|Task|Skill|AskUserQuestion|SubagentHandback",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/log-activity.js"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/log-activity.js"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
         "hooks": [
           {
             "type": "command",
