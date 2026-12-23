@@ -53,7 +53,7 @@ For a new project, initialize Git and run `/kodforge:feature docs/requirements/x
 | Implement / final | Newly added `skipMarkers` in test paths are refused. |
 | After implement | Test setup selected by `testHarnessPaths` (runner config, test scripts and command files) stays frozen; changes require returning to tests. |
 | Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
-| Review / verify | New npm resolved URLs allowed by policy; completed Kodforge code review and, when required, security review, both on the configured review model. |
+| Review / verify | New npm resolved URLs allowed by policy; a completed verdict from the Kodforge code reviewer and, when required, security reviewer, both on the configured review model. |
 | Docs / final | A current `kodforge-verification` answer and matching code fingerprint and model; final also rechecks review models and requires every requirement `done` with no unresolved items. |
 | Final → reported | Final also requires all configured runs, allowed lockfiles and planned deletions. Reported requires the versioned report file. |
 

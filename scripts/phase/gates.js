@@ -214,6 +214,9 @@ function context(root, state) {
         else {
           const problem = modelProblem(reviewer, expected);
           if (problem) problems.push(problem);
+          else if (!['clean', 'findings'].includes(reviewer.reviewVerdict)) {
+            problems.push(name + ' has no completed review verdict. Fix any setup error and rerun kodforge:' + name + '.');
+          }
         }
       }
     }

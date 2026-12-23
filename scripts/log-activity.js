@@ -10,6 +10,8 @@ function agentEvidence(root, name, result, model, agentId, start, requireStart =
     if ((start || requireStart) && evidence.fingerprint !== start?.fingerprint) evidence.fingerprint = null;
     try { evidence.verification = c.parseVerification(result); }
     catch (error) { evidence.verificationError = (error.message || 'invalid answer').slice(0, 120); }
+  } else if (['code-reviewer', 'security-reviewer'].includes(name)) {
+    evidence.reviewVerdict = /(?:^|\n)kodforge-review: (clean|findings)$/.exec(c.resultText(result).trim())?.[1] ?? null;
   }
   return evidence;
 }

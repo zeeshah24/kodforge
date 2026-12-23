@@ -47,6 +47,7 @@ function repo(config = {}) {
   const check = (...args) => cli(cwd, 'check', args);
   const approve = (answer = 'Approve') => hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Approve the kodforge plan?': answer } });
   const agent = (name, model, text, resolvedModel) => {
+    if (text === undefined && ['code-reviewer', 'security-reviewer'].includes(name)) text = 'kodforge-review: clean';
     if (resolvedModel === undefined) {
       const selected = ['code-reviewer', 'security-reviewer', 'requirements-verifier'].includes(name)
         ? advance('status').reviewModel : model || 'sonnet';
@@ -927,11 +928,14 @@ test('verify needs tests since review start and both reviews in always mode', ()
   refused(r.phase('set', 'verify'), /Run code-review/);
   r.agent('code-reviewer', 'sonnet', 'Review complete.', 'claude-haiku-4-5');
   refused(r.phase('set', 'verify'), /code-reviewer ran on claude-haiku-4-5; expected sonnet/);
+  r.agent('code-reviewer', 'sonnet', 'Setup error: I could not read the base commit.');
+  refused(r.phase('set', 'verify'), /code-reviewer has no completed review verdict/);
   r.agent('code-reviewer');
   refused(r.phase('set', 'verify'), /Run security-review/);
   r.agent('security-reviewer', 'sonnet', 'Review complete.', null);
   refused(r.phase('set', 'verify'), /security-reviewer has no observed model; expected sonnet/);
-  r.agent('security-reviewer'); r.advance('set', 'verify');
+  r.agent('security-reviewer', 'sonnet', 'app.js:1 — a changed trust boundary needs validation.\nkodforge-review: findings');
+  r.advance('set', 'verify');
 });
 
 test('docs and final require the observed verifier model and final rechecks reviewer models', () => {
@@ -947,6 +951,8 @@ test('docs and final require the observed verifier model and final rechecks revi
   r.agent('requirements-verifier', undefined, verificationBlock());
   r.agent('code-reviewer', 'claude-sonnet-4-6', 'Review complete.', 'claude-opus-4-6');
   refused(r.phase('set', 'final'), /code-reviewer ran on claude-opus-4-6/);
+  r.agent('code-reviewer', 'claude-sonnet-4-6', 'Setup error: review scope unavailable.');
+  refused(r.phase('set', 'final'), /code-reviewer has no completed review verdict/);
   r.agent('code-reviewer');
   r.advance('set', 'final');
 });
