@@ -171,10 +171,11 @@ function context(root, state) {
             c.git(repo.root, ['rev-parse', 'HEAD'])?.trim() !== (state.repositoryHeads?.[repo.key] || repo.base)))) {
         problems.push('Approved repository changed checkout: ' + repo.key + '. Restore its approved checkout or reapprove the plan.');
       }
-      const forbidden = c.phaseExitPaths(repo.root, { ...state, finalHead }, config, before, after);
+      const mirrored = rel => ws.mirroredGitlink(root, state, repo, rel);
+      const forbidden = c.phaseExitPaths(repo.root, { ...state, finalHead }, config, before, after).filter(rel => !mirrored(rel));
       if (c.PHASES.indexOf(state.phase) >= c.PHASES.indexOf('approved')) {
         for (const rel of c.changedBetween(before, after)) {
-          if (!c.isWorkflow(rel) &&
+          if (!c.isWorkflow(rel) && !mirrored(rel) &&
               !ws.scoped(state, config, ws.qualified(repo, rel)) &&
               !(state.phase === 'final' && !forbidden.includes(rel))) outside.push(ws.qualified(repo, rel));
         }

@@ -40,8 +40,17 @@ function repositories(root, state) {
 }
 
 const qualified = (repo, rel) => repo.key ? repo.key + '/' + rel : rel;
+function mirroredGitlink(root, state, repo, rel) {
+  if (!repositories(root, state).some(extra => extra.key === qualified(repo, rel) &&
+      path.resolve(repo.root, rel) === extra.root && fs.existsSync(extra.root))) return false;
+  const literal = ':(literal)' + rel;
+  const index = /^160000 ([0-9a-f]+) 0\t/.exec(c.git(repo.root, ['ls-files', '--stage', '--', literal]) || '');
+  const head = /^160000 commit ([0-9a-f]+)\t/.exec(c.git(repo.root, ['ls-tree', 'HEAD', '--', literal]) || '');
+  return !!index && index[1] === head?.[1];
+}
 const changedFiles = (root, state, config) => repositories(root, state)
-  .flatMap(repo => c.scopeFiles(repo.root, repo.base, config).map(item => ({
+  .flatMap(repo => c.scopeFiles(repo.root, repo.base, config)
+    .filter(item => !mirroredGitlink(root, state, repo, item.path)).map(item => ({
     ...item, path: qualified(repo, item.path), ...(repo.key ? { repository: repo.key, relativePath: item.path } : {})
   })));
 const diffLines = (root, state, config) => repositories(root, state)
@@ -54,7 +63,8 @@ function fingerprint(root, state, config, includeDocs = false) {
   return createHash('sha1').update(JSON.stringify(repositories(root, state).map(repo => {
     const dirty = c.snapshot(repo.root, config);
     return [repo.key, repo.base, c.scopeFiles(repo.root, repo.base, config)
-      .filter(({ path: rel }) => (includeDocs || !c.isDocs(rel)) && !/^\.claude\//i.test(rel))
+      .filter(({ path: rel }) => (includeDocs || !c.isDocs(rel)) && !/^\.claude\//i.test(rel) &&
+        !mirroredGitlink(root, state, repo, rel))
       .map(({ path: rel, status }) => [rel, dirty[rel] ??
         (status === 'D' ? 'DELETED' : c.git(repo.root, ['rev-parse', 'HEAD:' + rel])?.trim()),
       status === 'D' ? null : fs.lstatSync(path.join(repo.root, rel)).mode & 0o170111])];
@@ -79,5 +89,5 @@ function relatedCommands(root, state, config) {
   return [...new Set(mappings.map(([, cmd]) => cmd))];
 }
 
-module.exports = { section, entries, approvedRepos, repositories, qualified, changedFiles, diffLines, harness,
+module.exports = { section, entries, approvedRepos, repositories, qualified, mirroredGitlink, changedFiles, diffLines, harness,
   fingerprint, codeFingerprint, scoped, relatedCommands };

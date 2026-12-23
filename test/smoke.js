@@ -1444,6 +1444,31 @@ test('auto pauses on security-sensitive scope even when routine activity checks 
   assert.equal(r.advance('set', 'verify').phase, 'verify');
 });
 
+test('approved submodule edits are checked inside the submodule, not as a parent path write', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  const source = repo();
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', source.cwd, 'nested');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'add fixture submodule');
+  r.init('--auto');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'),
+    '\n## Additional repositories\n- nested\n\n## Write scope\n- app.js\n- tests/red.spec.js\n- nested/tests/planned.spec.js\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  put(r.cwd, 'nested/tests/planned.spec.js', '// approved');
+  put(r.cwd, 'nested/tests/extra.spec.js', '// not approved');
+  refused(r.check('test'), /AssertionError/);
+  refused(r.phase('set', 'implement'), /Outside approved scope: nested\/tests\/extra.spec.js/);
+  fs.rmSync(path.join(r.cwd, 'nested/tests/extra.spec.js'));
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+  const files = r.advance('scope').files.map(file => file.path);
+  assert.ok(files.includes('nested/tests/planned.spec.js'));
+  assert.ok(!files.includes('nested'));
+});
+
 test('related checks select mapped commands, reuse unchanged results, and fall back when unmapped', () => {
   const related = 'node -e "console.log(\'RELATED\')"';
   const r = repo({ relatedTests: { 'app.js': related, 'tests/**': related } });
