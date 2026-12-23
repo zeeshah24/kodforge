@@ -47,7 +47,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task|Skill|AskUserQuestion",
+        "matcher": "Agent|Task|Skill|AskUserQuestion|SubagentHandback",
         "hooks": [
           {
             "type": "command",

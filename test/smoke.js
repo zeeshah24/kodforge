@@ -608,6 +608,23 @@ test('SubagentStop records the completed background verifier and its code finger
   r.advance('set', 'docs');
 });
 
+test('SubagentStop uses the delivered SubagentHandback report rather than closing text', () => {
+  const r = repo();
+  r.toVerify();
+  const agent = { session_id: 'session', agent_type: 'kodforge:requirements-verifier', agent_id: 'verifier' };
+  r.hook('log-activity', 'SubagentHandback', { message: verificationBlock() }, {}, {
+    ...agent, hook_event_name: 'PostToolUse'
+  });
+  r.hook('log-activity', 'SubagentHandback', { message: 'Another agent’s report.' }, {}, {
+    ...agent, agent_id: 'other', hook_event_name: 'PostToolUse'
+  });
+  r.hook('log-activity', undefined, {}, {}, {
+    ...agent, hook_event_name: 'SubagentStop', last_assistant_message: 'Report sent.'
+  });
+  assert.equal(core.readActivity(r.cwd).at(-1).answer, verificationBlock());
+  r.advance('set', 'docs');
+});
+
 test('requirements verifier parser validates the last block and result text shapes', () => {
   const valid = verificationBlock({ R1: 'DONE', R2: 'partial' });
   assert.deepEqual(core.parseVerification(valid), { requirements: { R1: 'done', R2: 'partial' }, unresolved: [] });

@@ -28,9 +28,14 @@ hook((event, cwd, root, state) => {
   if (event.hook_event_name === 'SubagentStop') {
     if (!event.agent_type) return;
     const name = event.agent_type.split(':').at(-1);
-    const answer = finalAnswer(event.last_assistant_message, event.agent_transcript_path);
+    const handback = event.agent_id && c.readActivity(root).findLast(item => item.kind === 'agent-handback' &&
+      item.sessionId === event.session_id && item.agentId === event.agent_id);
+    const answer = handback?.answer ?? finalAnswer(event.last_assistant_message, event.agent_transcript_path);
     if (!answer) return;
     Object.assign(row, agentEvidence(root, name, answer, null, event.agent_id), { answer });
+  } else if (tool === 'SubagentHandback') {
+    if (!event.agent_id || typeof input.message !== 'string' || !input.message.trim()) return;
+    Object.assign(row, { kind: 'agent-handback', sessionId: event.session_id, agentId: event.agent_id, answer: input.message });
   } else if (tool === 'AskUserQuestion') {
     if (!result || typeof result !== 'object' || Array.isArray(result) ||
         ![Object.prototype, null].includes(Object.getPrototypeOf(result)) || Object.hasOwn(result, 'afkTimeoutMs')) return;
