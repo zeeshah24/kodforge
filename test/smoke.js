@@ -1586,6 +1586,12 @@ test('hook errors deny guard calls and report or open other hook failures', () =
   });
   assert.equal(activity.status, 2, activity.stdout + activity.stderr);
   assert.match(activity.stderr, /evidence was not recorded/);
+  const subagentStop = cli(evidence.cwd, 'log-activity', [], {
+    cwd: evidence.cwd, hook_event_name: 'SubagentStop', agent_type: 'reviewer',
+    agent_id: 'reviewer', last_assistant_message: 'Review done.'
+  });
+  assert.equal(subagentStop.status, 1, subagentStop.stdout + subagentStop.stderr);
+  assert.match(subagentStop.stderr, /evidence was not recorded/);
 
   const stop = repo();
   stop.init();

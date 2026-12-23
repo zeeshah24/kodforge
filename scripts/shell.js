@@ -172,7 +172,7 @@ function hook(callback, { onError } = {}) {
       } else if (onError === 'report') {
         console.error('kodforge: ' + path.basename(process.argv[1] || 'hook') +
           ' failed; workflow evidence was not recorded: ' + message);
-        process.exitCode = 2;
+        process.exitCode = input?.hook_event_name === 'SubagentStop' ? 1 : 2;
       } else {
         console.error('kodforge: ' + message);
         process.exitCode = 1;
