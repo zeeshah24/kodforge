@@ -45,8 +45,8 @@ function mirroredGitlink(root, state, repo, rel) {
       path.resolve(repo.root, rel) === extra.root && fs.existsSync(extra.root))) return false;
   const literal = ':(literal)' + rel;
   const index = /^160000 ([0-9a-f]+) 0\t/.exec(c.git(repo.root, ['ls-files', '--stage', '--', literal]) || '');
-  const head = /^160000 commit ([0-9a-f]+)\t/.exec(c.git(repo.root, ['ls-tree', 'HEAD', '--', literal]) || '');
-  return !!index && index[1] === head?.[1];
+  const pin = ref => /^160000 commit ([0-9a-f]+)\t/.exec(c.git(repo.root, ['ls-tree', ref, '--', literal]) || '')?.[1];
+  return !!index && index[1] === pin(repo.base || 'HEAD') && index[1] === pin('HEAD');
 }
 const changedFiles = (root, state, config) => repositories(root, state)
   .flatMap(repo => c.scopeFiles(repo.root, repo.base, config)

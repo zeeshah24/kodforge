@@ -8,6 +8,7 @@ const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 const { test, after } = require('node:test');
 const core = require('../scripts/core');
+const workspace = require('../scripts/workspace');
 const { buildMetrics } = require('../scripts/metrics');
 const { hasPlanApproval } = require('../scripts/phase/gates');
 
@@ -1467,6 +1468,19 @@ test('approved submodule edits are checked inside the submodule, not as a parent
   const files = r.advance('scope').files.map(file => file.path);
   assert.ok(files.includes('nested/tests/planned.spec.js'));
   assert.ok(!files.includes('nested'));
+
+  r.git('-C', 'nested', 'add', 'tests/planned.spec.js');
+  r.git('-C', 'nested', '-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'change submodule');
+  const state = core.readState(r.cwd);
+  const config = core.loadConfig(r.cwd);
+  const unpinned = workspace.codeFingerprint(r.cwd, state, config);
+  assert.ok(!r.advance('scope').files.some(file => file.path === 'nested'));
+  r.git('add', 'nested');
+  const staged = workspace.codeFingerprint(r.cwd, state, config);
+  assert.notEqual(staged, unpinned);
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'update submodule pin', '--', 'nested');
+  assert.ok(r.advance('scope').files.some(file => file.path === 'nested'));
+  assert.equal(workspace.codeFingerprint(r.cwd, state, config), staged);
 });
 
 test('related checks select mapped commands, reuse unchanged results, and fall back when unmapped', () => {
