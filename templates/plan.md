@@ -23,6 +23,12 @@ Green-field: language/framework, test runner, directory layout and the files sca
 
 ## Implementation steps
 
+## Additional repositories
+List canonical Git roots relative to the primary repository as Markdown bullets, or write none.
+
+## Write scope
+For auto mode, list exact writable paths or narrow globs as Markdown bullets. Prefix additional-repository paths with their listed root.
+
 ## Commands
 | Kind | Exact command | Baseline result and log evidence |
 | --- | --- | --- |

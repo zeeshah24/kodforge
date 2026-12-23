@@ -33,6 +33,7 @@ It stops and asks you to approve the plan before writing tests.
 | standard (default) | `/kodforge:feature <requirements>` | Features with several files |
 | `--light` | `/kodforge:feature <requirements> --light` | You want to skip clarify, refactor and docs |
 | `--bugfix` | `/kodforge:feature <requirements> --bugfix` | A small fix within `governance.bugfixMaxLines`, with no plan pause |
+| `--auto` | `/kodforge:feature <requirements> --auto` | One plan approval through local commit; pauses for risk, scope changes, budget or repeated failures |
 | `--greenfield` | `/kodforge:feature <requirements> --greenfield` | An empty or new repo |
 
 ## How a run works

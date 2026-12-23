@@ -4,10 +4,20 @@ Notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
+- `--auto` uses one explicit plan approval to authorize the workflow through a local commit, pausing for risk, scope changes, the budget cap or repeated failures.
+- A frozen plan can approve additional local Git repositories.
+- `CHECK test --related` uses developer-configured path mappings and falls back to the full suite when coverage is unknown.
 - An Opus planner drafts the implementation and test plan before developer approval.
 - Reviews and requirements verification require evidence of the configured model. Run metrics and reports list observed subagent models.
+
+### Changed
+
+- Unchanged checks reuse recorded results; final runs the full suite once for the final inputs.
+- Oversized light and bugfix changes automatically move to the standard track for plan approval.
 
 ### Removed
 

@@ -8,6 +8,7 @@ const http = require('node:http');
 const { spawn, spawnSync } = require('node:child_process');
 const { test, after } = require('node:test');
 const core = require('../scripts/core');
+const workspace = require('../scripts/workspace');
 const { buildMetrics } = require('../scripts/metrics');
 const { hasPlanApproval } = require('../scripts/phase/gates');
 
@@ -1257,15 +1258,15 @@ test('bugfix verification requires code review after entering review', () => {
   refused(r.phase('set', 'final'), /Run code-reviewer since review/);
 });
 
-test('bugfix eligibility reports the 50-line cap and track standard returns to plan', () => {
+test('oversized bugfix moves to standard plan approval automatically', () => {
   const r = repo();
   bugfixToImplement(r);
   put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
   okay(r.check('test'));
-  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines.*now 60 lines/);
   const status = JSON.parse(okay(r.phase('status')));
   assert.ok(status.blockingNextPhase.some(problem => /Bugfix track allows at most 50 production lines.*now 60 lines/.test(problem)));
-  const standard = r.advance('track', 'standard');
+  const standard = r.advance('set', 'review');
+  assert.match(standard.trackPromotion, /60\/50 production lines/);
   assert.equal(standard.track, 'standard');
   assert.equal(standard.phase, 'plan');
   assert.equal(fs.existsSync(path.join(r.cwd, 'tests/red.spec.js')), true);
@@ -1277,8 +1278,7 @@ test('track standard preserves a pre-switch bugfix failure but not a standard pr
   bugfixToImplement(r);
   put(r.cwd, 'app.js', ['module.exports = true;', ...Array(58).fill('// production change')].join('\n') + '\n');
   okay(r.check('test'));
-  refused(r.phase('set', 'review'), /Bugfix track allows at most 50 production lines/);
-  r.advance('track', 'standard');
+  assert.equal(r.advance('set', 'review').track, 'standard');
   r.plan();
   r.approve();
   const approved = r.advance('set', 'approved');
@@ -1321,6 +1321,291 @@ test('bugfix and light tracks are exclusive; track standard requires bugfix mode
   refused(r.phase('init', 'fixture', '--bugfix', '--light'), /--bugfix and --light/);
   r.init();
   refused(r.phase('track', 'standard'), /only allowed from bugfix track/);
+});
+
+test('light track promotes when its configured file limit is exceeded', () => {
+  const r = repo({ governance: { fastTrackMaxFiles: 1 } });
+  r.init('--light');
+  r.configured();
+  r.enterPlan();
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  const promoted = r.advance('set', 'implement');
+  assert.equal(promoted.track, 'standard');
+  assert.equal(promoted.phase, 'plan');
+  assert.match(promoted.trackPromotion, /2\/1 files/);
+});
+
+test('auto runs with one plan approval and pauses for scope or repeated test failures', () => {
+  const r = repo({ escalateAfterFailedLoops: 2, governance: { enforceActivity: false } });
+  assert.equal(r.init('--auto', '--bugfix').track, 'standard');
+  r.configured();
+  r.advance('commands', 'set', 'build',
+    'node -e "if (require(\'fs\').existsSync(\'dist/build-fail\')) { console.error(\'new build failure\'); process.exit(1); }"');
+  okay(r.check('--baseline', 'build'));
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Write scope\n- app.js\n- tests/red.spec.js\n');
+  refused(r.phase('set', 'approved'), /Developer plan approval/);
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  denied(r.hook('plan-gate', 'Edit', { file_path: 'old.js' }));
+  put(r.cwd, 'old.js', '// not approved\n');
+  refused(r.phase('set', 'run'), /Outside approved scope: old.js/);
+  put(r.cwd, 'old.js', '// old\n');
+  refused(r.check('test', '--rerun'), /AssertionError/);
+  refused(r.check('test', '--rerun'), /AssertionError/);
+  assert.match(r.advance('status').autoPause, /2 failed test attempts/);
+  r.hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Continue the kodforge run despite the reported risk?': 'Continue' } });
+  assert.equal(r.advance('status').autoPause, undefined);
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# report');
+  r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+  denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  okay(r.check('test'));
+  refused(r.phase('set', 'reported'), /build: no qualifying run in final/);
+  put(r.cwd, 'dist/build-fail', 'generated');
+  refused(r.check('build'), /new build failure/);
+  refused(r.phase('set', 'reported'), /build: failed but the baseline passed/);
+  denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  fs.rmSync(path.join(r.cwd, 'dist'), { recursive: true });
+  okay(r.check('build', '--rerun'));
+  refused(r.check('lint'), /baseline failure/);
+  okay(r.check('test'));
+  allowed(r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture"' }));
+  for (const args of ['-- old.js', '--include old.js', '--only old.js', '-a', '-am fixture', '--pathspec-from-file=paths']) {
+    const result = r.hook('plan-gate', 'Bash', { command: 'git commit -m "fixture" ' + args });
+    assert.match(JSON.parse(result).hookSpecificOutput.permissionDecisionReason, /accepts message options only/);
+  }
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'auto final');
+  assert.equal(r.advance('set', 'reported').phase, 'reported');
+});
+
+test('additional repositories are writable only after frozen approval and join phase evidence', () => {
+  const r = repo();
+  const extra = repo();
+  const other = repo();
+  const key = core.relative(r.cwd, extra.cwd);
+  r.init();
+  r.configured();
+  r.enterPlan();
+  denied(r.hook('plan-gate', 'Write', { file_path: path.join(extra.cwd, 'docs/plans/example.md') }));
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Additional repositories\n- ' + key + '\n');
+  r.approve();
+  assert.equal(r.advance('set', 'approved').approvedPlan.repositories[0].key, key);
+  r.advance('set', 'tests');
+  allowed(r.hook('plan-gate', 'Write', { file_path: path.join(extra.cwd, 'tests/extra.spec.js') }));
+  denied(r.hook('plan-gate', 'Write', { file_path: path.join(other.cwd, 'tests/extra.spec.js') }));
+  denied(r.hook('plan-gate', 'Bash', { command: 'git -C "' + other.cwd + '" add app.js' }));
+  denied(r.hook('plan-gate', 'Bash', { command: 'cd "' + other.cwd + '" && touch surprise.js' }));
+  put(extra.cwd, 'tests/extra.spec.js', '// extra');
+  put(extra.cwd, 'app.js', '// forbidden in tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  refused(r.phase('set', 'implement'), /Forbidden phase-exit changes in tests: .*app.js/);
+  put(extra.cwd, 'app.js', 'module.exports = false;\n');
+  r.advance('set', 'implement');
+  assert.ok(r.advance('scope').files.some(item => item.path === key + '/tests/extra.spec.js'));
+});
+
+test('auto pauses on security-sensitive scope even when routine activity checks are disabled', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  r.init('--auto');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'), '\n## Write scope\n- app.js\n- src/auth/service.js\n- tests/red.spec.js\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  put(r.cwd, 'src/auth/service.js', '// security-sensitive path\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  refused(r.phase('set', 'verify'), /paused for security risk/);
+  r.hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Continue the kodforge run despite the reported risk?': 'Continue' } });
+  assert.equal(r.advance('set', 'verify').phase, 'verify');
+});
+
+test('scoped submodule edits and the checked parent pin can be committed in final', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  const source = repo();
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', source.cwd, 'nested');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'add fixture submodule');
+  r.init('--auto');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'),
+    '\n## Additional repositories\n- nested\n\n## Write scope\n- app.js\n- tests/red.spec.js\n- nested/tests/planned.spec.js\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  put(r.cwd, 'nested/tests/planned.spec.js', '// approved');
+  put(r.cwd, 'nested/tests/extra.spec.js', '// not approved');
+  refused(r.check('test'), /AssertionError/);
+  refused(r.phase('set', 'implement'), /Outside approved scope: nested\/tests\/extra.spec.js/);
+  fs.rmSync(path.join(r.cwd, 'nested/tests/extra.spec.js'));
+  assert.equal(r.advance('set', 'implement').phase, 'implement');
+  const files = r.advance('scope').files.map(file => file.path);
+  assert.ok(files.includes('nested/tests/planned.spec.js'));
+  assert.ok(!files.includes('nested'));
+
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# fixture report');
+  refused(r.check(), /baseline failure/);
+  r.git('-C', 'nested', 'add', 'tests/planned.spec.js');
+  allowed(r.hook('plan-gate', 'Bash', { command: 'git -C nested commit -m "change submodule"' }));
+  r.git('-C', 'nested', '-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'change submodule');
+  const state = core.readState(r.cwd);
+  const config = core.loadConfig(r.cwd);
+  const unpinned = workspace.codeFingerprint(r.cwd, state, config);
+  assert.ok(!r.advance('scope').files.some(file => file.path === 'nested'));
+  r.git('add', 'nested');
+  const staged = workspace.codeFingerprint(r.cwd, state, config);
+  assert.notEqual(staged, unpinned);
+  denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "update submodule pin"' }));
+  refused(r.check(), /baseline failure/);
+  r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+  allowed(r.hook('plan-gate', 'Bash', { command: 'git commit -m "update submodule pin"' }));
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'update submodule pin');
+  assert.ok(r.advance('scope').files.some(file => file.path === 'nested'));
+  assert.equal(workspace.codeFingerprint(r.cwd, state, config), staged);
+  assert.equal(r.advance('set', 'reported').phase, 'reported');
+});
+
+function autoPinFixture(r, repositories, scope, implement) {
+  r.init('--auto');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'),
+    '\n## Additional repositories\n' + repositories.map(item => '- ' + item).join('\n') +
+    '\n\n## Write scope\n- app.js\n- tests/red.spec.js\n' + scope.map(item => '- ' + item).join('\n') + '\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  implement?.();
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# fixture report');
+}
+
+test('auto rejects a parent pin that imports out-of-scope changes already in the approved checkout', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  const child = repo();
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', child.cwd, 'nested');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'pin child base');
+  put(r.cwd, 'nested/old.js', '// out of scope before plan approval\n');
+  r.git('-C', 'nested', 'add', 'old.js');
+  r.git('-C', 'nested', '-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'pre-existing child change');
+  autoPinFixture(r, ['nested'], ['nested', 'nested/app.js']);
+  r.git('add', 'nested');
+  refused(r.check(), /baseline failure/);
+  const guard = r.hook('plan-gate', 'Bash', { command: 'git commit -m "update child pin"' });
+  assert.match(JSON.parse(guard).hookSpecificOutput.permissionDecisionReason, /Outside approved scope: nested/);
+  refused(r.phase('set', 'reported'), /Outside approved scope: nested/);
+});
+
+test('auto accepts nested parent pins with only the leaf file in approved write scope', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  const middle = repo();
+  const leaf = repo();
+  const identity = ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test'];
+  middle.git('-c', 'protocol.file.allow=always', 'submodule', 'add', leaf.cwd, 'leaf');
+  middle.git(...identity, 'commit', '-qm', 'pin leaf base');
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', middle.cwd, 'middle');
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive');
+  r.git(...identity, 'commit', '-qm', 'pin middle base');
+  autoPinFixture(r, ['middle', 'middle/leaf'], ['middle/leaf/app.js'],
+    () => put(r.cwd, 'middle/leaf/app.js', 'module.exports = true;\n'));
+  for (const [dir, rel] of [['middle/leaf', 'app.js'], ['middle', 'leaf'], ['.', 'middle']]) {
+    r.git('-C', dir, 'add', rel);
+    if (dir === '.') r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+    refused(r.check(), /baseline failure/);
+    allowed(r.hook('plan-gate', 'Bash', { command: 'git -C ' + dir + ' commit -m "planned change"' }));
+    r.git('-C', dir, ...identity, 'commit', '-qm', 'planned change');
+  }
+  assert.equal(r.advance('set', 'reported').phase, 'reported');
+});
+
+test('related checks select mapped commands, reuse unchanged results, and fall back when unmapped', () => {
+  const related = 'node -e "console.log(\'RELATED\')"';
+  const r = repo({ relatedTests: { 'app.js': related, 'tests/**': related } });
+  r.toImplement();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  assert.match(okay(r.check('test', '--related')), /^RELATED/m);
+  assert.match(okay(r.check('test', '--related')), /reused related:test result/);
+  refused(cli(r.cwd, 'run-tests', ['--related', '--', 'echo fake']), /exact configured mapping/);
+  put(r.cwd, 'app.js', 'module.exports = true; // changed\n');
+  assert.match(okay(r.check('test', '--related')), /^RELATED/m);
+  assert.equal(r.advance('set', 'run').phase, 'run');
+  put(r.cwd, 'old.js', '// unmapped\n');
+  assert.match(okay(r.check('test', '--related')), /running the configured full test suite/);
+});
+
+test('related checks preserve a failed mapping even when a later script contains shell separators', () => {
+  const r = repo({ relatedTests: {
+    'app.js': 'node -e "console.error(\'first suite failed\');process.exit(1)"',
+    'tests/**': 'echo SECOND; echo LAST'
+  } });
+  r.toImplement();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  const check = r.check('test', '--related');
+  refused(check, /first suite failed/);
+  assert.match(check.stdout, /LAST/);
+  refused(r.phase('set', 'run'), /test: failed with no baseline/);
+});
+
+test('running another command invalidates reused tests that depend on generated input', () => {
+  const related = 'node -e "if (require(\'fs\').existsSync(\'dist/fail\')) { console.error(\'generated input changed\'); process.exit(1); }"';
+  const r = repo({ relatedTests: { 'app.js': related, 'tests/**': related } });
+  r.toImplement();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test', '--related'));
+  assert.match(okay(r.check('test', '--related')), /reused related:test result/);
+  okay(cli(r.cwd, 'run-tests', ['--',
+    'node -e "const fs = require(\'fs\'); fs.mkdirSync(\'dist\'); fs.writeFileSync(\'dist/fail\', \'changed\')"']));
+  refused(r.check('test', '--related'), /generated input changed/);
+  fs.rmSync(path.join(r.cwd, 'dist/fail'));
+  okay(r.check('test', '--related'));
+  put(r.cwd, 'dist/fail', 'changed outside Kodforge');
+  refused(r.check('test', '--related'), /generated input changed/);
 });
 
 test('budget blocks forward moves at the cap but permits backward moves', () => {

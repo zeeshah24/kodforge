@@ -1,6 +1,7 @@
 'use strict';
 
 const c = require('../core');
+const ws = require('../workspace');
 const { context } = require('./gates');
 const { init } = require('./init');
 const { status, save, move, transition, track } = require('./transitions');
@@ -36,11 +37,14 @@ function reopen(ctx, [reason, ...args]) {
   }
   if (!reopenTargets.includes(to)) fail('Reopen target must be implement, tests, plan or clarify; choose one with --to.');
   if (light && to !== 'implement') fail('--light is only allowed when reopening to implement; use --to implement or omit --light.');
+  if (light && state.auto) fail('Auto mode keeps the review and activity gates on reopen; omit --light.');
   if (ctx.writeProblem().length) fail(ctx.writeProblem().join('\n'));
   state.reopens ||= [];
   const ts = now();
   state.reopens.push({ ts, from: state.phase, to, light, reason });
   if (light) state.overrides.push({ phase: to, reason, problem: 'Light reopen: activity checks disabled; refactor and review may be skipped.', askedDeveloper: false, ts });
+  state.repositoryHeads = Object.fromEntries(ws.repositories(root, state).filter(repo => repo.key)
+    .map(repo => [repo.key, c.git(repo.root, ['rev-parse', 'HEAD'])?.trim()]));
   move(ctx, to);
   save(ctx);
   output(status(ctx));
