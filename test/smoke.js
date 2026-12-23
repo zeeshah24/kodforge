@@ -586,15 +586,16 @@ test('SubagentStop records the completed background verifier and its code finger
     { type: 'assistant', message: { content: [{ type: 'text', text: verificationBlock() }] } },
     { type: 'user', message: { content: 'not the answer' } }
   ].map(item => JSON.stringify(item)).join('\n'));
-  const stop = (type, id, extra) => r.hook('log-activity', undefined, {}, {}, {
-    hook_event_name: 'SubagentStop', agent_type: type, agent_id: id, ...extra
+  const event = (eventName, type, id, extra) => r.hook('log-activity', undefined, {}, {}, {
+    hook_event_name: eventName, agent_type: type, agent_id: id, ...extra
   });
   const agentInput = { subagent_type: 'kodforge:requirements-verifier' };
+  event('SubagentStart', agentInput.subagent_type, 'verifier');
   r.hook('log-activity', 'Agent', agentInput, { status: 'async_launched', agentId: 'verifier' });
   refused(r.phase('set', 'docs'), /Run requirements-verifier since implement/);
-  stop('reviewer', 'reviewer', { last_assistant_message: 'Review complete.' });
+  event('SubagentStop', 'reviewer', 'reviewer', { last_assistant_message: 'Review complete.' });
   assert.equal(core.readActivity(r.cwd).at(-1).answer, 'Review complete.');
-  stop('kodforge:requirements-verifier', 'verifier', {
+  event('SubagentStop', agentInput.subagent_type, 'verifier', {
     agent_transcript_path: path.join(r.cwd, '.kodforge/agent.jsonl')
   });
   const completed = core.readActivity(r.cwd).at(-1);
@@ -604,7 +605,14 @@ test('SubagentStop records the completed background verifier and its code finger
   r.hook('log-activity', 'Agent', agentInput, { status: 'completed', agentId: 'verifier' });
   put(r.cwd, 'app.js', 'module.exports = true; // edited after completion\n');
   refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
-  stop('requirements-verifier', 'updated', { last_assistant_message: verificationBlock() });
+  event('SubagentStart', 'requirements-verifier', 'updated');
+  put(r.cwd, 'app.js', 'module.exports = true; // edited during verification\n');
+  event('SubagentStop', 'requirements-verifier', 'updated', { last_assistant_message: verificationBlock() });
+  r.hook('log-activity', 'Agent', agentInput, { status: 'completed', agentId: 'updated', result: verificationBlock() });
+  r.hook('log-activity', 'Agent', agentInput, verificationBlock());
+  refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
+  event('SubagentStart', 'requirements-verifier', 'updated');
+  event('SubagentStop', 'requirements-verifier', 'updated', { last_assistant_message: verificationBlock() });
   r.advance('set', 'docs');
 });
 
@@ -612,6 +620,7 @@ test('SubagentStop uses the delivered SubagentHandback report rather than closin
   const r = repo();
   r.toVerify();
   const agent = { session_id: 'session', agent_type: 'kodforge:requirements-verifier', agent_id: 'verifier' };
+  r.hook('log-activity', undefined, {}, {}, { ...agent, hook_event_name: 'SubagentStart' });
   r.hook('log-activity', 'SubagentHandback', { message: verificationBlock() }, {}, {
     ...agent, hook_event_name: 'PostToolUse'
   });
@@ -622,6 +631,11 @@ test('SubagentStop uses the delivered SubagentHandback report rather than closin
     ...agent, hook_event_name: 'SubagentStop', last_assistant_message: 'Report sent.'
   });
   assert.equal(core.readActivity(r.cwd).at(-1).answer, verificationBlock());
+  r.hook('log-activity', undefined, {}, {}, { ...agent, hook_event_name: 'SubagentStart' });
+  r.hook('log-activity', undefined, {}, {}, {
+    ...agent, hook_event_name: 'SubagentStop', last_assistant_message: verificationBlock({}, ['new result'])
+  });
+  assert.deepEqual(core.readActivity(r.cwd).at(-1).verification.unresolved, ['new result']);
   r.advance('set', 'docs');
 });
 
