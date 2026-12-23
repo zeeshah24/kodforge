@@ -34,7 +34,8 @@ function context(root, state) {
       ' estimated). Ask the developer to raise budget.maxUsd in kodforge.config.json outside Claude, or use --force with their answer.';
   }
   const scope = () => ({ base: state.base, branch: state.branch, files: c.scopeFiles(root, state.base, config),
-    productionLines: c.diffLines(root, state.base, config), refactorMaySkip: !!refactorSkip() });
+    productionLines: c.diffLines(root, state.base, config), refactorMaySkip: !!refactorSkip(),
+    testsChangedSinceRed: testsChangedSinceRed() });
   const lightReopen = () => state.reopens?.at(-1)?.light;
   function refactorSkip() {
     if (governance.refactor === 'off') return 'refactor mode off';
@@ -73,18 +74,19 @@ function context(root, state) {
   };
   const testCommand = () => state.commands.test ? 'test' : null;
   function failingTestRuns() {
-    const runs = runSince(testCommand(), c.effectiveEnter(state, 'tests'));
-    if (!state.commands.test) return runs;
-    const switchEntry = state.history.findLast(entry => entry.track === 'standard');
-    if (!switchEntry) return runs;
-    const testsEntry = state.history.findLast(entry => entry.phase === 'tests' && entry.ts < switchEntry.ts);
-    if (testsEntry) runs.push(...runSince('test', testsEntry.ts).filter(run =>
-      run.phase === 'tests' && run.ts <= switchEntry.ts));
-    return runs.sort((a, b) => a.ts.localeCompare(b.ts));
+    const start = c.effectiveEnter(state, 'tests');
+    const requirements = Object.entries(c.requirementSnapshot(root));
+    return runSince(testCommand(), state.history[0].ts).filter(run => run.phase === 'tests' &&
+      (run.requirements ? requirements.every(([id, text]) =>
+        JSON.stringify(run.requirements[id]) === JSON.stringify(text)) : run.ts >= start));
   }
-  const hasFailingTestRun = () => failingTestRuns().some(run => !c.redProblem(run, state.baseline.test));
-  function failingTestProblem() {
-    const runs = failingTestRuns();
+  const failingTestRun = runs => runs.findLast(run => !c.redProblem(run, state.baseline.test));
+  function testsChangedSinceRed() {
+    const red = failingTestRun(failingTestRuns());
+    return red?.testFiles ? c.changedBetween(red.testFiles,
+      c.testHarness(root, state, config, { includeTests: true })) : [];
+  }
+  function failingTestProblem(runs) {
     return runs.length ? c.redProblem(runs.at(-1), state.baseline.test) || 'Record a failing test run in tests before implementation; run CHECK test.'
       : 'Record a failing test run in tests before implementation; run CHECK test.';
   }
@@ -169,8 +171,9 @@ function context(root, state) {
           ' production lines (now ' + lines + '); keep scaffold code minimal and move feature changes to implement.');
       }
     }
-    if (target === 'implement' && !hasFailingTestRun()) {
-      problems.push(failingTestProblem());
+    if (target === 'implement') {
+      const runs = failingTestRuns();
+      if (!failingTestRun(runs)) problems.push(failingTestProblem(runs));
     }
     if (['implement', 'final'].includes(target)) {
       for (const marker of c.addedSkipMarkers(root, state.base, config)) {
@@ -181,7 +184,7 @@ function context(root, state) {
     if (state.testHarness && ['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
       const changed = c.changedBetween(state.testHarness.files, c.testHarness(root, state, config));
       if (changed.length) problems.push('Test setup changed after tests were frozen: ' + changed.join(', ') +
-        '. Undo it, or return to tests (PHASE set tests) and record a new red run.');
+        '. Undo it, or return to tests (PHASE set tests).');
     }
     if (['refactor', 'run', 'review', 'verify', 'docs', 'final'].includes(target)) {
       const phase = ({ run: 'refactor', verify: 'review', final: 'docs' })[target] || 'implement';

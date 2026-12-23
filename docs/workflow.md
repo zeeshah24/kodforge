@@ -49,9 +49,9 @@ For a new project, initialize Git and run `/kodforge:feature docs/requirements/x
 | After approval | Plan and requirements are frozen (copies in `.kodforge/approved/`); changes need a return to plan and new approval. |
 | Green-field plan → approved | Developer approval and a filled Stack and structure section; Consumers, test command and baselines are skipped. |
 | Green-field scaffold → tests | Configured passing test baseline recorded in scaffold, baselines for other configured commands, and at most `governance.scaffoldMaxLines` production lines. |
-| Tests → implement | Red test command must fail with new failure lines versus baseline; command-start failures are refused. |
+| Tests → implement | Red test command must fail with new failure lines versus baseline; command-start failures are refused. On return to tests, an earlier qualifying red run can be reused if no requirements were added or changed. PHASE scope lists test files changed since that run for review. |
 | Implement / final | Newly added `skipMarkers` in test paths are refused. |
-| After implement | Test setup selected by `testHarnessPaths` (runner config, test scripts and command files) stays frozen; changes require returning to tests and recording a new red run. |
+| After implement | Test setup selected by `testHarnessPaths` (runner config, test scripts and command files) stays frozen; changes require returning to tests. |
 | Refactor, run, review, verify, docs, final | Phase-fresh acceptable test run. Failure signatures with the same normalized failure lines and counts as baseline count as pre-existing, not passing. |
 | Review / verify | New npm resolved URLs allowed by policy; completed code-review and, when required, security-review skill calls. |
 | Docs / final | Parsed, current `kodforge-verification` answer with a matching code fingerprint; final additionally requires every requirement `done` and no unresolved items. |

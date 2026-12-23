@@ -33,7 +33,7 @@ function editProblem(phase, rel, config, greenfield) {
       : c.isDocs(rel) ? 'docs' : c.isWorkflow(rel) || c.protectedPath(rel) ? 'other' : 'production code';
   let fix;
   if (kind === 'test file' && ['implement', 'refactor'].includes(phase)) {
-    fix = 'Tests are frozen after the tests phase; if the test is wrong, return to tests with PHASE set tests and record a new failing run.';
+    fix = 'Tests are frozen after the tests phase; if the test is wrong, return to tests with PHASE set tests and flag the edits for review.';
   } else if (c.isWorkflow(rel) || c.protectedPath(rel)) {
     fix = 'Use Kodforge workflow commands to change this protected path.';
   } else {
