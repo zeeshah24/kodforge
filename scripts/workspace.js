@@ -40,13 +40,26 @@ function repositories(root, state) {
 }
 
 const qualified = (repo, rel) => repo.key ? repo.key + '/' + rel : rel;
+const submoduleAt = (root, state, repo, rel) => repositories(root, state).find(extra =>
+  extra.key === qualified(repo, rel) && path.resolve(repo.root, rel) === extra.root && fs.existsSync(extra.root));
+const gitlinkIndex = (repo, rel) => /^160000 ([0-9a-f]+) 0\t/.exec(
+  c.git(repo.root, ['ls-files', '--stage', '--', ':(literal)' + rel]) || '')?.[1];
 function mirroredGitlink(root, state, repo, rel) {
-  if (!repositories(root, state).some(extra => extra.key === qualified(repo, rel) &&
-      path.resolve(repo.root, rel) === extra.root && fs.existsSync(extra.root))) return false;
+  if (!submoduleAt(root, state, repo, rel)) return false;
   const literal = ':(literal)' + rel;
-  const index = /^160000 ([0-9a-f]+) 0\t/.exec(c.git(repo.root, ['ls-files', '--stage', '--', literal]) || '');
+  const index = gitlinkIndex(repo, rel);
   const pin = ref => /^160000 commit ([0-9a-f]+)\t/.exec(c.git(repo.root, ['ls-tree', ref, '--', literal]) || '')?.[1];
-  return !!index && index[1] === pin(repo.base || 'HEAD') && index[1] === pin('HEAD');
+  return !!index && index === pin(repo.base || 'HEAD') && index === pin('HEAD');
+}
+
+function approvedFinalGitlink(root, state, config, repo, rel) {
+  if (state.phase !== 'final') return false;
+  const child = submoduleAt(root, state, repo, rel);
+  if (!child || c.repoRoot(child.root) !== child.root) return false;
+  const pin = gitlinkIndex(repo, rel);
+  if (!pin || pin !== c.git(child.root, ['rev-parse', 'HEAD'])?.trim()) return false;
+  return c.scopeFiles(child.root, child.base, config).every(file =>
+    scoped(state, config, qualified(child, file.path)));
 }
 const changedFiles = (root, state, config) => repositories(root, state)
   .flatMap(repo => c.scopeFiles(repo.root, repo.base, config)
@@ -117,5 +130,5 @@ function relatedCommands(root, state, config) {
   return [...new Set(mappings.map(([, cmd]) => cmd))];
 }
 
-module.exports = { section, entries, approvedRepos, repositories, qualified, mirroredGitlink, changedFiles, diffLines, harness,
+module.exports = { section, entries, approvedRepos, repositories, qualified, mirroredGitlink, approvedFinalGitlink, changedFiles, diffLines, harness,
   fingerprint, codeFingerprint, generatedInputsFingerprint, scoped, relatedCommands };

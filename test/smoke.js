@@ -1445,7 +1445,7 @@ test('auto pauses on security-sensitive scope even when routine activity checks 
   assert.equal(r.advance('set', 'verify').phase, 'verify');
 });
 
-test('approved submodule edits are checked inside the submodule, not as a parent path write', () => {
+test('scoped submodule edits and the checked parent pin can be committed in final', () => {
   const r = repo({ governance: { enforceActivity: false } });
   const source = repo();
   r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', source.cwd, 'nested');
@@ -1469,7 +1469,19 @@ test('approved submodule edits are checked inside the submodule, not as a parent
   assert.ok(files.includes('nested/tests/planned.spec.js'));
   assert.ok(!files.includes('nested'));
 
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# fixture report');
+  refused(r.check(), /baseline failure/);
   r.git('-C', 'nested', 'add', 'tests/planned.spec.js');
+  allowed(r.hook('plan-gate', 'Bash', { command: 'git -C nested commit -m "change submodule"' }));
   r.git('-C', 'nested', '-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'change submodule');
   const state = core.readState(r.cwd);
   const config = core.loadConfig(r.cwd);
@@ -1478,9 +1490,14 @@ test('approved submodule edits are checked inside the submodule, not as a parent
   r.git('add', 'nested');
   const staged = workspace.codeFingerprint(r.cwd, state, config);
   assert.notEqual(staged, unpinned);
-  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'update submodule pin', '--', 'nested');
+  denied(r.hook('plan-gate', 'Bash', { command: 'git commit -m "update submodule pin"' }));
+  refused(r.check(), /baseline failure/);
+  r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+  allowed(r.hook('plan-gate', 'Bash', { command: 'git commit -m "update submodule pin"' }));
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'update submodule pin');
   assert.ok(r.advance('scope').files.some(file => file.path === 'nested'));
   assert.equal(workspace.codeFingerprint(r.cwd, state, config), staged);
+  assert.equal(r.advance('set', 'reported').phase, 'reported');
 });
 
 test('related checks select mapped commands, reuse unchanged results, and fall back when unmapped', () => {
