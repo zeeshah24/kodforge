@@ -1507,6 +1507,10 @@ test('running another command invalidates reused tests that depend on generated 
   okay(cli(r.cwd, 'run-tests', ['--',
     'node -e "const fs = require(\'fs\'); fs.mkdirSync(\'dist\'); fs.writeFileSync(\'dist/fail\', \'changed\')"']));
   refused(r.check('test', '--related'), /generated input changed/);
+  fs.rmSync(path.join(r.cwd, 'dist/fail'));
+  okay(r.check('test', '--related'));
+  put(r.cwd, 'dist/fail', 'changed outside Kodforge');
+  refused(r.check('test', '--related'), /generated input changed/);
 });
 
 test('budget blocks forward moves at the cap but permits backward moves', () => {

@@ -41,12 +41,14 @@ c.main(async () => {
   const fingerprint = related || exact ? ws.fingerprint(root, state, config, true) : null;
   const finalStart = state.phase === 'final' ? c.enteredAt(state, 'final') : '';
   const isTest = value => value === 'cmd:test' || value === 'related:test';
+  const generated = fingerprint && isTest(label) ? ws.generatedInputsFingerprint(root, state, config) : null;
   let cached;
   if (fingerprint && !baseline && !rerun && state.phase !== 'tests') {
     const previous = c.readJsonl(log);
     const lastOther = isTest(label) && previous.findLast(row => !isTest(row.label) && !row.reusedFrom);
     cached = previous.findLast(row => row.label === label && row.command === command &&
       row.fingerprint === fingerprint && !row.baseline &&
+      (!isTest(label) || !!generated && row.generatedInputs === generated) &&
       (!lastOther || (row.reusedFrom || row.ts) > lastOther.ts) &&
       (!finalStart || row.phase === 'final' && row.ts >= finalStart));
   }
@@ -99,6 +101,7 @@ c.main(async () => {
   c.appendJsonl(log, {
     ts, phase: state.phase, label, note, cwd: root, command, exitCode, signature, tail,
     ...(baseline ? { baseline } : {}),
+    ...(generated && generated === ws.generatedInputsFingerprint(root, latest, config) ? { generatedInputs: generated } : {}),
     ...(fingerprint && fingerprint === ws.fingerprint(root, latest, config, true) ? { fingerprint } : {}),
     ...(exitCode ? redContext : {})
   });

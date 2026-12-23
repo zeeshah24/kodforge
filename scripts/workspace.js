@@ -75,6 +75,34 @@ function codeFingerprint(root, state, config = c.loadConfig(root)) {
   return state.approvedPlan?.repositories?.length ? fingerprint(root, state, config) : c.codeFingerprint(root, config);
 }
 
+function generatedInputsFingerprint(root, state, config) {
+  const hash = createHash('sha1');
+  let count = 0;
+  let bytes = 0;
+  for (const repo of repositories(root, state)) {
+    const list = flags => c.git(repo.root, ['ls-files', '-z', '--others', '--exclude-standard', ...flags]);
+    const ignored = list(['--ignored']);
+    const untracked = list([]);
+    if (ignored === null || untracked === null) return null;
+    const files = new Set([...ignored.split('\0'), ...untracked.split('\0')
+      .filter(rel => c.matchesAny(rel, config.ignoreUntracked || [], ''))]);
+    for (const rel of [...files].sort()) {
+      if (!rel || c.isWorkflow(rel)) continue;
+      try {
+        const file = path.join(repo.root, rel);
+        const stat = fs.lstatSync(file);
+        if (!stat.isFile() || ++count > 512 || (bytes += stat.size) > 16 * 1024 * 1024) return null;
+        const data = fs.readFileSync(file);
+        if (data.length !== stat.size) return null;
+        hash.update(JSON.stringify([repo.key, rel, stat.mode & 0o111, stat.size])).update(data);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return hash.digest('hex');
+}
+
 function scoped(state, config, rel) {
   if (!state.auto || !state.approvedPlan) return true;
   return c.matchesAny(rel, state.approvedPlan.scope || [], '');
@@ -90,4 +118,4 @@ function relatedCommands(root, state, config) {
 }
 
 module.exports = { section, entries, approvedRepos, repositories, qualified, mirroredGitlink, changedFiles, diffLines, harness,
-  fingerprint, codeFingerprint, scoped, relatedCommands };
+  fingerprint, codeFingerprint, generatedInputsFingerprint, scoped, relatedCommands };
