@@ -1447,6 +1447,19 @@ test('related checks select mapped commands, reuse unchanged results, and fall b
   assert.match(okay(r.check('test', '--related')), /running the configured full test suite/);
 });
 
+test('related checks preserve a failed mapping even when a later script contains shell separators', () => {
+  const r = repo({ relatedTests: {
+    'app.js': 'node -e "console.error(\'first suite failed\');process.exit(1)"',
+    'tests/**': 'echo SECOND; echo LAST'
+  } });
+  r.toImplement();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  const check = r.check('test', '--related');
+  refused(check, /first suite failed/);
+  assert.match(check.stdout, /LAST/);
+  refused(r.phase('set', 'run'), /test: failed with no baseline/);
+});
+
 test('budget blocks forward moves at the cap but permits backward moves', () => {
   const r = repo({ budget: { maxUsd: 1 } });
   r.init();

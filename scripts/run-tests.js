@@ -21,8 +21,10 @@ c.main(async () => {
   const root = c.requireRoot();
   const state = c.readState(root);
   const config = c.loadConfig(root);
-  const command = args.slice(separator + 1).join(' ');
-  if (related && command !== ws.relatedCommand(root, state, config)) {
+  const submitted = args.slice(separator + 1);
+  const commands = related ? submitted : [submitted.join(' ')];
+  const command = related ? JSON.stringify(commands) : commands[0];
+  if (related && command !== JSON.stringify(ws.relatedCommands(root, state, config))) {
     throw new Error('Related evidence must use the exact configured mapping; run CHECK test --related.');
   }
   const normalized = c.normalizeCommand(command);
@@ -73,13 +75,17 @@ c.main(async () => {
     });
     readable.on('end', () => collect(pending));
   }
-  const exitCode = await new Promise((resolve, reject) => {
-    const child = spawn(command, { cwd: root, shell: true, stdio: ['inherit', 'pipe', 'pipe'] });
-    stream(child.stdout, process.stdout);
-    stream(child.stderr, process.stderr);
-    child.on('error', reject);
-    child.on('close', code => resolve(code ?? 1));
-  });
+  let exitCode = 0;
+  for (const script of commands) {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(script, { cwd: root, shell: true, stdio: ['inherit', 'pipe', 'pipe'] });
+      stream(child.stdout, process.stdout);
+      stream(child.stderr, process.stderr);
+      child.on('error', reject);
+      child.on('close', code => resolve(code ?? 1));
+    });
+    if (result && !exitCode) exitCode = result;
+  }
   const signature = failureLines.sort().slice(0, 1000);
   const latest = c.readState(root);
   if (latest.history[0].ts !== state.history[0].ts) throw new Error('Workflow changed while the command ran; results were not recorded.');

@@ -98,12 +98,12 @@ function context(root, state) {
   const testCommand = () => state.commands.test ? 'test' : null;
   function checkedTest(phase) {
     const start = c.effectiveEnter(state, phase);
-    const related = ws.relatedCommand(root, state, config);
+    const related = ws.relatedCommands(root, state, config);
     const full = runSince(testCommand(), start).filter(row => row.label !== 'related:test');
     if (!related) return full.at(-1);
     const fingerprint = ws.fingerprint(root, state, config, true);
     return [...full, ...runSince(null, start).filter(row => row.label === 'related:test' &&
-      row.command === related && row.fingerprint === fingerprint)].sort((a, b) => a.ts.localeCompare(b.ts)).at(-1);
+      row.command === JSON.stringify(related) && row.fingerprint === fingerprint)].sort((a, b) => a.ts.localeCompare(b.ts)).at(-1);
   }
   function finalTestProblem() {
     const usedRelated = runSince(null, c.effectiveEnter(state, 'implement')).some(row => row.label === 'related:test');

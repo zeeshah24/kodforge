@@ -70,14 +70,14 @@ function scoped(state, config, rel) {
   return c.matchesAny(rel, state.approvedPlan.scope || [], '');
 }
 
-function relatedCommand(root, state, config) {
+function relatedCommands(root, state, config) {
   if (!['implement', 'refactor', 'run', 'review', 'verify', 'docs'].includes(state.phase)) return null;
   const files = changedFiles(root, state, config).filter(file => file.path !== state.approvedPlan?.plan);
   const mappings = Object.entries(config.relatedTests).filter(([glob, cmd]) => typeof cmd === 'string' && cmd.trim() &&
     files.some(file => c.matchesAny(file.path, [glob], '')));
   if (!mappings.length || files.some(file => !mappings.some(([glob]) => c.matchesAny(file.path, [glob], '')))) return null;
-  return [...new Set(mappings.map(([, cmd]) => cmd))].join(' && ');
+  return [...new Set(mappings.map(([, cmd]) => cmd))];
 }
 
 module.exports = { section, entries, approvedRepos, repositories, qualified, changedFiles, diffLines, harness,
-  fingerprint, codeFingerprint, scoped, relatedCommand };
+  fingerprint, codeFingerprint, scoped, relatedCommands };

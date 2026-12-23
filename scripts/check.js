@@ -21,18 +21,18 @@ c.main(() => {
   }
   let failed = false;
   for (const name of selected) {
-    let command = commands[name];
+    let command = [commands[name]];
     let narrowed = false;
     if (name === 'test' && related && !baseline &&
         ['implement', 'refactor', 'run', 'review', 'verify', 'docs'].includes(state.phase)) {
-      const mapped = ws.relatedCommand(root, state, config);
+      const mapped = ws.relatedCommands(root, state, config);
       if (mapped) {
         narrowed = true;
         command = mapped;
       } else console.log('kodforge: no complete related-test mapping; running the configured full test suite.');
     }
     const options = ['--label', 'cmd:' + name, ...(baseline ? ['--baseline'] : []),
-      ...(narrowed ? ['--related'] : []), ...(rerun ? ['--rerun'] : []), '--', command];
+      ...(narrowed ? ['--related'] : []), ...(rerun ? ['--rerun'] : []), '--', ...command];
     const result = spawnSync(process.execPath, [path.join(__dirname, 'run-tests.js'), ...options], { cwd: root, stdio: 'inherit' });
     if (result.error) throw result.error;
     if (result.status !== 0) failed = true;
