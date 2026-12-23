@@ -40,9 +40,16 @@ c.main(async () => {
   const log = c.workflow(root, 'test-runs.jsonl');
   const fingerprint = related || exact ? ws.fingerprint(root, state, config, true) : null;
   const finalStart = state.phase === 'final' ? c.enteredAt(state, 'final') : '';
-  const cached = fingerprint && !baseline && !rerun && state.phase !== 'tests' && c.readJsonl(log).findLast(row =>
-    row.label === label && row.command === command && row.fingerprint === fingerprint && !row.baseline &&
-    (!finalStart || row.phase === 'final' && row.ts >= finalStart));
+  const isTest = value => value === 'cmd:test' || value === 'related:test';
+  let cached;
+  if (fingerprint && !baseline && !rerun && state.phase !== 'tests') {
+    const previous = c.readJsonl(log);
+    const lastOther = isTest(label) && previous.findLast(row => !isTest(row.label) && !row.reusedFrom);
+    cached = previous.findLast(row => row.label === label && row.command === command &&
+      row.fingerprint === fingerprint && !row.baseline &&
+      (!lastOther || (row.reusedFrom || row.ts) > lastOther.ts) &&
+      (!finalStart || row.phase === 'final' && row.ts >= finalStart));
+  }
   if (cached) {
     console.log('kodforge: reused ' + label + ' result from ' + (cached.reusedFrom || cached.ts) + ' (unchanged inputs).');
     if (cached.exitCode && cached.tail) process.stderr.write(cached.tail);

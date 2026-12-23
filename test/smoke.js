@@ -1460,6 +1460,18 @@ test('related checks preserve a failed mapping even when a later script contains
   refused(r.phase('set', 'run'), /test: failed with no baseline/);
 });
 
+test('running another command invalidates reused tests that depend on generated input', () => {
+  const related = 'node -e "if (require(\'fs\').existsSync(\'dist/fail\')) { console.error(\'generated input changed\'); process.exit(1); }"';
+  const r = repo({ relatedTests: { 'app.js': related, 'tests/**': related } });
+  r.toImplement();
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  okay(r.check('test', '--related'));
+  assert.match(okay(r.check('test', '--related')), /reused related:test result/);
+  okay(cli(r.cwd, 'run-tests', ['--',
+    'node -e "const fs = require(\'fs\'); fs.mkdirSync(\'dist\'); fs.writeFileSync(\'dist/fail\', \'changed\')"']));
+  refused(r.check('test', '--related'), /generated input changed/);
+});
+
 test('budget blocks forward moves at the cap but permits backward moves', () => {
   const r = repo({ budget: { maxUsd: 1 } });
   r.init();
