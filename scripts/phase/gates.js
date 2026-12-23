@@ -17,6 +17,17 @@ function hasPlanApproval(activity, startedAt, hashes) {
     approval.requirementsHash === hashes?.requirementsHash;
 }
 
+function modelProblem(agent, expected) {
+  const normalize = value => String(value).toLowerCase().replace(/\[1m\]$/, '');
+  const required = normalize(expected);
+  const observed = agent.actualModel && normalize(agent.actualModel);
+  const family = /(?:^|[./:])claude[-.](?:\d+[.-])?(opus|sonnet|haiku)(?=$|[.:-])/.exec(observed || '')?.[1];
+  if (observed && (observed === required || family === required)) return '';
+  return agent.name + (observed ? ' ran on ' + agent.actualModel : ' has no observed model') +
+    '; expected ' + expected + '. Rerun kodforge:' + agent.name +
+    ' with status.reviewModel and verify Claude Code records the resolved model or subagent transcript.';
+}
+
 function context(root, state) {
   const config = c.loadConfig(root);
   const { governance } = config;
@@ -191,17 +202,30 @@ function context(root, state) {
       const problem = c.judgeCommandRun('test', runSince(testCommand(), c.effectiveEnter(state, phase)).at(-1), state.baseline.test);
       if (problem) problems.push(problem + ' since ' + phase + '. Fix the failure or run CHECK test after finishing ' + phase + '.');
     }
-    if (target === 'verify' && enforced) {
-      for (const name of ['code-review', ...(security().required ? ['security-review'] : [])]) {
-        const since = state.track === 'bugfix' && name === 'code-review' ? 'review' : 'implement';
+    const checkReviews = ['verify', 'final'].includes(target) && enforced;
+    const checkVerifier = ['docs', 'final'].includes(target) && enforced && state.track !== 'bugfix';
+    const expected = checkReviews || checkVerifier ? reviewModel() : null;
+    if (checkReviews) {
+      for (const name of ['code-reviewer', ...(security().required ? ['security-reviewer'] : [])]) {
+        const since = state.track === 'bugfix' ? 'review' : 'implement';
         const started = since === 'review' ? c.enteredAt(state, 'review') || sinceImplement : sinceImplement;
-        if (!activeSince('skill', name, started).length) problems.push('Run ' + name + ' since ' + since + '.');
+        const reviewer = activeSince('agent', name, started).at(-1);
+        if (!reviewer) problems.push('Run ' + name + ' since ' + since + '.');
+        else {
+          const problem = modelProblem(reviewer, expected);
+          if (problem) problems.push(problem);
+          else if (!['clean', 'findings'].includes(reviewer.reviewVerdict)) {
+            problems.push(name + ' has no completed review verdict. Fix any setup error and rerun kodforge:' + name + '.');
+          }
+        }
       }
     }
-    if (['docs', 'final'].includes(target) && enforced && state.track !== 'bugfix') {
+    if (checkVerifier) {
       const verifier = activeSince('agent', 'requirements-verifier', sinceImplement).at(-1);
+      const wrongModel = verifier && modelProblem(verifier, expected);
       if (!verifier) problems.push('Run requirements-verifier since implement.');
       else if (verifier.fingerprint !== c.codeFingerprint(root, config)) problems.push('Code changed after requirements-verifier; rerun it.');
+      else if (wrongModel) problems.push(wrongModel);
       else if (verifier.verificationError || !verifier.verification) {
         const reason = verifier.verificationError || 'missing block';
         problems.push('requirements-verifier answer has no valid kodforge-verification block (' + reason + '); rerun it.');

@@ -46,9 +46,16 @@ function repo(config = {}) {
     { cwd, tool_name: tool, tool_input: input, tool_response: response, ...extra }));
   const check = (...args) => cli(cwd, 'check', args);
   const approve = (answer = 'Approve') => hook('log-activity', 'AskUserQuestion', {}, { answers: { 'Approve the kodforge plan?': answer } });
-  const agent = (name, model, text) => hook('log-activity', 'Agent',
-    { subagent_type: 'kodforge:' + name, ...(model ? { model } : {}) },
-    { status: 'completed', ...(text === undefined ? {} : { content: [{ type: 'text', text }] }) });
+  const agent = (name, model, text, resolvedModel) => {
+    if (text === undefined && ['code-reviewer', 'security-reviewer'].includes(name)) text = 'kodforge-review: clean';
+    if (resolvedModel === undefined) {
+      const selected = ['code-reviewer', 'security-reviewer', 'requirements-verifier'].includes(name)
+        ? advance('status').reviewModel : model || 'sonnet';
+      resolvedModel = ['sonnet', 'opus', 'haiku'].includes(selected) ? 'claude-' + selected + '-4-6' : selected;
+    }
+    return hook('log-activity', 'Agent', { subagent_type: 'kodforge:' + name, ...(model ? { model } : {}) },
+      { status: 'completed', resolvedModel, ...(text === undefined ? {} : { content: [{ type: 'text', text }] }) });
+  };
   const skill = name => hook('log-activity', 'Skill', { skill: name });
   const plan = (body = '| app export | check-fixture.js:1 | update contract |', deletions = 'None.') =>
     put(cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + body + '\n\n## Deletions\n' + deletions + '\n');
@@ -74,7 +81,8 @@ function repo(config = {}) {
     advance('set', 'run');
   };
   const toVerify = requirements => {
-    toRun(false, requirements); advance('set', 'review'); okay(check('test')); skill('code-review'); skill('security-review'); advance('set', 'verify');
+    toRun(false, requirements); advance('set', 'review'); okay(check('test'));
+    agent('code-reviewer'); agent('security-reviewer'); advance('set', 'verify');
   };
   return { cwd, git, phase, advance, hook, check, approve, agent, skill, plan, init, configured, enterPlan, toTests, toImplement, toRun, toVerify };
 }
@@ -137,7 +145,7 @@ function bugfixToReview(r) {
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   okay(r.check('test'));
   r.advance('set', 'review');
-  r.skill('code-review');
+  r.agent('code-reviewer');
   okay(r.check('test'));
 }
 function writeCostTranscript(r, configDir, inputTokens) {
@@ -581,9 +589,11 @@ test('re-approval keeps red evidence only for requirements covered by the earlie
 test('SubagentStop records the completed background verifier and its code fingerprint', () => {
   const r = repo();
   r.toVerify();
+  const model = 'claude-sonnet-4-6';
   put(r.cwd, '.kodforge/agent.jsonl', [
     { type: 'assistant', message: { content: [{ type: 'text', text: verificationBlock({}, ['earlier']) }] } },
-    { type: 'assistant', message: { content: [{ type: 'text', text: verificationBlock() }] } },
+    { type: 'assistant', message: { model, content: [{ type: 'text', text: verificationBlock() }] } },
+    { type: 'assistant', message: { model: '<synthetic>', content: [] } },
     { type: 'user', message: { content: 'not the answer' } }
   ].map(item => JSON.stringify(item)).join('\n'));
   const event = (eventName, type, id, extra) => r.hook('log-activity', undefined, {}, {}, {
@@ -601,6 +611,7 @@ test('SubagentStop records the completed background verifier and its code finger
   const completed = core.readActivity(r.cwd).at(-1);
   assert.equal(completed.agentId, 'verifier');
   assert.equal(completed.answer, verificationBlock());
+  assert.equal(completed.actualModel, model);
   assert.equal(completed.fingerprint, core.codeFingerprint(r.cwd));
   r.hook('log-activity', 'Agent', agentInput, { status: 'completed', agentId: 'verifier' });
   put(r.cwd, 'app.js', 'module.exports = true; // edited after completion\n');
@@ -612,14 +623,18 @@ test('SubagentStop records the completed background verifier and its code finger
   r.hook('log-activity', 'Agent', agentInput, verificationBlock());
   refused(r.phase('set', 'docs'), /Code changed after requirements-verifier/);
   event('SubagentStart', 'requirements-verifier', 'updated');
-  event('SubagentStop', 'requirements-verifier', 'updated', { last_assistant_message: verificationBlock() });
+  event('SubagentStop', 'requirements-verifier', 'updated', {
+    last_assistant_message: verificationBlock(), agent_transcript_path: path.join(r.cwd, '.kodforge/agent.jsonl')
+  });
   r.advance('set', 'docs');
 });
 
 test('SubagentStop uses the delivered SubagentHandback report rather than closing text', () => {
   const r = repo();
   r.toVerify();
-  const agent = { session_id: 'session', agent_type: 'kodforge:requirements-verifier', agent_id: 'verifier' };
+  put(r.cwd, '.kodforge/agent.jsonl', JSON.stringify({ type: 'assistant', message: { model: 'claude-sonnet-4-6' } }));
+  const agent = { session_id: 'session', agent_type: 'kodforge:requirements-verifier', agent_id: 'verifier',
+    agent_transcript_path: path.join(r.cwd, '.kodforge/agent.jsonl') };
   r.hook('log-activity', undefined, {}, {}, { ...agent, hook_event_name: 'SubagentStart' });
   r.hook('log-activity', 'SubagentHandback', { message: verificationBlock() }, {}, {
     ...agent, hook_event_name: 'PostToolUse'
@@ -909,15 +924,42 @@ test('verify needs tests since review start and both reviews in always mode', ()
   r.toRun(); r.advance('set', 'review');
   refused(r.phase('set', 'verify'), /no qualifying run/);
   okay(r.check('test'));
-  refused(r.phase('set', 'verify'), /Run code-review/);
   r.skill('code-review');
+  refused(r.phase('set', 'verify'), /Run code-review/);
+  r.agent('code-reviewer', 'sonnet', 'Review complete.', 'claude-haiku-4-5');
+  refused(r.phase('set', 'verify'), /code-reviewer ran on claude-haiku-4-5; expected sonnet/);
+  r.agent('code-reviewer', 'sonnet', 'Setup error: I could not read the base commit.');
+  refused(r.phase('set', 'verify'), /code-reviewer has no completed review verdict/);
+  r.agent('code-reviewer');
   refused(r.phase('set', 'verify'), /Run security-review/);
-  r.skill('security-review'); r.advance('set', 'verify');
+  r.agent('security-reviewer', 'sonnet', 'Review complete.', null);
+  refused(r.phase('set', 'verify'), /security-reviewer has no observed model; expected sonnet/);
+  r.agent('security-reviewer', 'sonnet', 'app.js:1 — a changed trust boundary needs validation.\nkodforge-review: findings');
+  r.advance('set', 'verify');
+});
+
+test('docs and final require the observed verifier model and final rechecks reviewer models', () => {
+  const r = repo({ models: { reviewSmall: 'claude-sonnet-4-6' } });
+  r.toVerify();
+  r.agent('requirements-verifier', 'claude-sonnet-4-6', verificationBlock(), 'claude-sonnet-4-5');
+  refused(r.phase('set', 'docs'), /requirements-verifier ran on claude-sonnet-4-5; expected claude-sonnet-4-6/);
+  r.agent('requirements-verifier', undefined, verificationBlock());
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  r.agent('requirements-verifier', 'claude-sonnet-4-6', verificationBlock(), null);
+  refused(r.phase('set', 'final'), /requirements-verifier has no observed model/);
+  r.agent('requirements-verifier', undefined, verificationBlock());
+  r.agent('code-reviewer', 'claude-sonnet-4-6', 'Review complete.', 'claude-opus-4-6');
+  refused(r.phase('set', 'final'), /code-reviewer ran on claude-opus-4-6/);
+  r.agent('code-reviewer', 'claude-sonnet-4-6', 'Setup error: review scope unavailable.');
+  refused(r.phase('set', 'final'), /code-reviewer has no completed review verdict/);
+  r.agent('code-reviewer');
+  r.advance('set', 'final');
 });
 
 test('risk-based policy omits security review only absent matching scoped paths', () => {
   const r = repo({ governance: { securityReview: 'risk-based' } });
-  r.toRun(); r.advance('set', 'review'); okay(r.check('test')); r.skill('code-review');
+  r.toRun(); r.advance('set', 'review'); okay(r.check('test')); r.agent('code-reviewer');
   assert.equal(r.advance('status').securityReview.required, false);
   put(r.cwd, 'src/auth/policy.js', '// auth');
   refused(r.phase('set', 'verify'), /security-review/);
@@ -1088,7 +1130,7 @@ test('small change autoskips refactor; fast track skips clarify/refactor/docs bu
   put(f.cwd, 'tests/red.spec.js', '// red'); refused(f.check('test'), /AssertionError/);
   f.advance('set', 'implement'); put(f.cwd, 'app.js', 'module.exports = true;\n'); okay(f.check('test'));
   f.advance('set', 'run'); f.advance('set', 'review'); okay(f.check('test'));
-  f.skill('code-review'); f.skill('security-review'); f.advance('set', 'verify');
+  f.agent('code-reviewer'); f.agent('security-reviewer'); f.advance('set', 'verify');
   f.agent('requirements-verifier', undefined, verificationBlock());
   refused(f.check(), /baseline failure/);
   result = f.advance('set', 'final');
@@ -1147,7 +1189,7 @@ test('final permits an approved commit of CRLF files and retains red evidence on
   r.toRun();
   put(r.cwd, 'app.js', contents);
   r.advance('set', 'review'); okay(r.check('test'));
-  r.skill('code-review'); r.skill('security-review'); r.advance('set', 'verify');
+  r.agent('code-reviewer'); r.agent('security-reviewer'); r.advance('set', 'verify');
   r.agent('requirements-verifier', undefined, verificationBlock()); r.advance('set', 'docs');
   refused(r.check(), /baseline failure/);
   const final = r.advance('set', 'final');
@@ -1182,7 +1224,7 @@ test('bugfix track skips planning, keeps test-first gates and reopens on the sam
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   okay(r.check('test'));
   r.advance('set', 'review');
-  r.skill('code-review');
+  r.agent('code-reviewer');
   okay(r.check('test'));
   const final = r.advance('set', 'final');
   assert.equal(final.phase, 'final');
@@ -1208,11 +1250,11 @@ test('bugfix verification requires code review after entering review', () => {
   bugfixToImplement(r);
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   okay(r.check('test'));
-  r.skill('code-review');
+  r.agent('code-reviewer');
   okay(r.check('test'));
   r.advance('set', 'review');
   okay(r.check('test'));
-  refused(r.phase('set', 'final'), /Run code-review since review/);
+  refused(r.phase('set', 'final'), /Run code-reviewer since review/);
 });
 
 test('bugfix eligibility reports the 50-line cap and track standard returns to plan', () => {
@@ -1728,11 +1770,14 @@ test('usage deduplicates final message tokens, attributes phase and subagent, ig
 
 test('reported runs write metrics and --all includes archived run totals', () => {
   const r = repo();
+  const planner = fs.readFileSync(path.join(__dirname, '..', 'agents', 'planner.md'), 'utf8');
+  assert.match(planner, /^model: opus$/m);
   const initial = r.init();
   put(r.cwd, '.kodforge/requirements.md', '# Requirements\n\n- R1: Update app behavior.\n- R2: Preserve the CLI.\n');
   r.advance('commands', 'set', 'test', 'node check-fixture.js');
   okay(r.check('--baseline'));
   r.enterPlan();
+  r.agent('planner', 'opus', 'Draft implementation plan.');
   put(r.cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n| app export | check-fixture.js:1 | update behavior |\n\n## Test plan\nR1: add a behavior regression test.\n');
   r.approve();
   r.advance('set', 'approved');
@@ -1744,7 +1789,7 @@ test('reported runs write metrics and --all includes archived run totals', () =>
   okay(r.check('test'));
   r.advance('set', 'run');
   r.advance('set', 'review');
-  r.skill('code-review');
+  r.agent('code-reviewer');
   okay(r.check('test'));
   r.advance('set', 'verify');
   r.agent('requirements-verifier', undefined, verificationBlock({ R1: 'done', R2: 'done' }));
@@ -1767,7 +1812,11 @@ test('reported runs write metrics and --all includes archived run totals', () =>
   assert.equal(saved.requirements.withPlannedTests, 1);
   assert.equal(saved.requirements.coveragePct, 50);
   assert.equal(saved.requirements.verifiedDone, 2);
-  assert.match(okay(cli(r.cwd, 'metrics')), /\| Requirements verified done \| 2 \|/);
+  assert.deepEqual(saved.agentModels.planner, ['claude-opus-4-6']);
+  assert.deepEqual(saved.agentModels['requirements-verifier'], ['claude-sonnet-4-6']);
+  const metrics = okay(cli(r.cwd, 'metrics'));
+  assert.match(metrics, /\| Requirements verified done \| 2 \|/);
+  assert.match(metrics, /- planner: claude-opus-4-6/);
   assert.ok(saved.time.byPhase.explore >= 0);
 
   r.init();
