@@ -40,6 +40,8 @@ You can always go back to an earlier phase. To skip manually, the phase must be 
 
 List writable paths and narrow globs under `## Write scope` in auto plans. For any track with a plan, list additional local Git roots under `## Additional repositories` as Markdown bullets relative to the primary root, e.g. `- ../shared`. List extra-repo scope entries with that same prefix, e.g. `- ../shared/src/client.js`. Kodforge freezes the list on approval, includes those changes in phase and review evidence, and refuses identifiable writes to unlisted repositories. Keep tool cwd at the primary root; use `git -C` for extra repositories. Shell checks aren't a filesystem sandbox.
 
+An auto commit can update an approved submodule pin only when every file changed from the workflow-base pin is in the plan's write scope. List each affected nested submodule as an additional repository; scope can name just the leaf files.
+
 During implementation use `CHECK --related`; it selects commands only if developer-configured mappings cover the changed paths. Otherwise it runs the full test suite. Identical checks reuse their recorded result, including failures. Test reuse also requires unchanged ignored/generated inputs and no intervening non-test check. If those inputs are too large to fingerprint or cannot be read, tests run again. Use `CHECK --rerun` to force a new execution. The final check always selects the configured full suite and reuses only a matching run from that final phase.
 
 ## Green-field projects

@@ -160,7 +160,7 @@ function context(root, state) {
   const plan = () => fs.existsSync(planPath(root, state)) ? fs.readFileSync(planPath(root, state), 'utf8') : '';
   function writeProblem() {
     const problems = [];
-    const outside = [];
+    const outside = new Set();
     const paths = ws.repositories(root, state).flatMap(repo => {
       const before = repo.key ? state.repositorySnapshots?.[repo.key] || {} : c.loadSnapshot(root);
       const after = c.snapshot(repo.root, config);
@@ -172,21 +172,24 @@ function context(root, state) {
         problems.push('Approved repository changed checkout: ' + repo.key + '. Restore its approved checkout or reapprove the plan.');
       }
       const coveredBySubmodule = rel => ws.mirroredGitlink(root, state, repo, rel) ||
-        ws.approvedFinalGitlink(root, state, config, repo, rel);
+        ws.finalGitlinkScope(root, state, config, repo, rel) === true;
+      if (state.auto && state.phase === 'final') {
+        for (const rel of ws.uncheckedFinalGitlinks(root, state, config, repo)) outside.add(ws.qualified(repo, rel));
+      }
       const forbidden = c.phaseExitPaths(repo.root, { ...state, finalHead }, config, before, after)
         .filter(rel => !coveredBySubmodule(rel));
       if (c.PHASES.indexOf(state.phase) >= c.PHASES.indexOf('approved')) {
         for (const rel of c.changedBetween(before, after)) {
           if (!c.isWorkflow(rel) && !coveredBySubmodule(rel) &&
               !ws.scoped(state, config, ws.qualified(repo, rel)) &&
-              !(state.phase === 'final' && !forbidden.includes(rel))) outside.push(ws.qualified(repo, rel));
+              !(state.phase === 'final' && !forbidden.includes(rel))) outside.add(ws.qualified(repo, rel));
         }
       }
       return forbidden.map(rel => ws.qualified(repo, rel));
     });
     if (paths.length) problems.push('Forbidden phase-exit changes in ' + state.phase + ': ' + paths.join(', ') +
       '. Undo only those changes (check git diff <path>; delete new untracked files), move back to a phase that allows them, or, if they are generated build output, add a glob to ignoreUntracked in kodforge.config.json (developer edit).');
-    if (outside.length) problems.push('Outside approved scope: ' + outside.join(', ') + '. Return to plan and get developer approval.');
+    if (outside.size) problems.push('Outside approved scope: ' + [...outside].join(', ') + '. Return to plan and get developer approval.');
     return problems;
   }
   const currentPlanApproval = () => planApproval(activity(), phaseStart());

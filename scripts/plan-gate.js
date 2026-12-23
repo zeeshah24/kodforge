@@ -141,8 +141,8 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
         const unstaged = c.git(repo.root, ['diff', '--name-only', '-z'])?.split('\0');
         if (!staged?.length || !unstaged ||
             staged.some(rel => unstaged.includes(rel) || c.isWorkflow(rel) || c.protectedPath(rel) ||
-              (!ws.scoped(state, config, ws.qualified(repo, rel)) &&
-                !ws.approvedFinalGitlink(root, state, config, repo, rel)))) {
+              !(ws.finalGitlinkScope(root, state, config, repo, rel) ??
+                ws.scoped(state, config, ws.qualified(repo, rel))))) {
           issues.push('Auto commit requires explicitly staged, fully checked files within the approved scope.');
         }
         if (issues.length) return deny(issues.join('\n'));

@@ -44,22 +44,55 @@ const submoduleAt = (root, state, repo, rel) => repositories(root, state).find(e
   extra.key === qualified(repo, rel) && path.resolve(repo.root, rel) === extra.root && fs.existsSync(extra.root));
 const gitlinkIndex = (repo, rel) => /^160000 ([0-9a-f]+) 0\t/.exec(
   c.git(repo.root, ['ls-files', '--stage', '--', ':(literal)' + rel]) || '')?.[1];
+const gitlinkAt = (repo, ref, rel) => /^160000 commit ([0-9a-f]+)\t/.exec(
+  c.git(repo.root, ['ls-tree', ref, '--', ':(literal)' + rel]) || '')?.[1];
 function mirroredGitlink(root, state, repo, rel) {
   if (!submoduleAt(root, state, repo, rel)) return false;
-  const literal = ':(literal)' + rel;
   const index = gitlinkIndex(repo, rel);
-  const pin = ref => /^160000 commit ([0-9a-f]+)\t/.exec(c.git(repo.root, ['ls-tree', ref, '--', literal]) || '')?.[1];
-  return !!index && index === pin(repo.base || 'HEAD') && index === pin('HEAD');
+  return !!index && index === gitlinkAt(repo, repo.base || 'HEAD', rel) && index === gitlinkAt(repo, 'HEAD', rel);
 }
 
-function approvedFinalGitlink(root, state, config, repo, rel) {
-  if (state.phase !== 'final') return false;
+function rawDiff(repo, args) {
+  const data = c.git(repo.root, [...args, '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', '--']);
+  if (data === null) return null;
+  const fields = data.split('\0');
+  const changes = [];
+  for (let i = 0; i < fields.length - 1; i += 2) {
+    const header = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) [A-Z]$/.exec(fields[i]);
+    if (!header || !fields[i + 1]) return null;
+    const [, oldMode, newMode, oldPin, newPin] = header;
+    changes.push({ rel: fields[i + 1], oldMode, newMode, oldPin, newPin });
+  }
+  return changes;
+}
+
+const changesGitlink = change => change.oldMode === '160000' || change.newMode === '160000';
+
+function pinDiffInScope(root, state, config, repo, rel, from, to) {
   const child = submoduleAt(root, state, repo, rel);
-  if (!child || c.repoRoot(child.root) !== child.root) return false;
-  const pin = gitlinkIndex(repo, rel);
-  if (!pin || pin !== c.git(child.root, ['rev-parse', 'HEAD'])?.trim()) return false;
-  return c.scopeFiles(child.root, child.base, config).every(file =>
-    scoped(state, config, qualified(child, file.path)));
+  if (!from || !to || !child || c.repoRoot(child.root) !== child.root ||
+      to !== c.git(child.root, ['rev-parse', 'HEAD'])?.trim()) return false;
+  const changes = rawDiff(child, ['diff-tree', '-r', '--no-commit-id', from, to]);
+  return !!changes && changes.every(change => changesGitlink(change)
+    ? change.oldMode === '160000' && change.newMode === '160000' &&
+      pinDiffInScope(root, state, config, child, change.rel, change.oldPin, change.newPin)
+    : scoped(state, config, qualified(child, change.rel)));
+}
+
+function finalGitlinkScope(root, state, config, repo, rel) {
+  if (state.phase !== 'final') return null;
+  const base = gitlinkAt(repo, repo.base || 'HEAD', rel);
+  const index = gitlinkIndex(repo, rel);
+  const head = gitlinkAt(repo, 'HEAD', rel);
+  if (base === index && index === head) return null;
+  return pinDiffInScope(root, state, config, repo, rel, base, index);
+}
+
+function uncheckedFinalGitlinks(root, state, config, repo) {
+  const changes = rawDiff(repo, ['diff-index', '-r', '--cached', repo.base || 'HEAD']);
+  if (!changes) throw new Error('Could not inspect submodule pins in ' + (repo.key || 'the primary repository') + '.');
+  return changes.filter(change => changesGitlink(change) &&
+    finalGitlinkScope(root, state, config, repo, change.rel) !== true).map(change => change.rel);
 }
 const changedFiles = (root, state, config) => repositories(root, state)
   .flatMap(repo => c.scopeFiles(repo.root, repo.base, config)
@@ -130,5 +163,5 @@ function relatedCommands(root, state, config) {
   return [...new Set(mappings.map(([, cmd]) => cmd))];
 }
 
-module.exports = { section, entries, approvedRepos, repositories, qualified, mirroredGitlink, approvedFinalGitlink, changedFiles, diffLines, harness,
+module.exports = { section, entries, approvedRepos, repositories, qualified, mirroredGitlink, finalGitlinkScope, uncheckedFinalGitlinks, changedFiles, diffLines, harness,
   fingerprint, codeFingerprint, generatedInputsFingerprint, scoped, relatedCommands };

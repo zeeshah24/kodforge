@@ -1500,6 +1500,70 @@ test('scoped submodule edits and the checked parent pin can be committed in fina
   assert.equal(r.advance('set', 'reported').phase, 'reported');
 });
 
+function autoPinFixture(r, repositories, scope, implement) {
+  r.init('--auto');
+  r.configured();
+  r.enterPlan();
+  fs.appendFileSync(path.join(r.cwd, 'docs/plans/fixture.md'),
+    '\n## Additional repositories\n' + repositories.map(item => '- ' + item).join('\n') +
+    '\n\n## Write scope\n- app.js\n- tests/red.spec.js\n' + scope.map(item => '- ' + item).join('\n') + '\n');
+  r.approve();
+  r.advance('set', 'approved');
+  r.advance('set', 'tests');
+  put(r.cwd, 'tests/red.spec.js', '// red');
+  refused(r.check('test'), /AssertionError/);
+  r.advance('set', 'implement');
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  implement?.();
+  okay(r.check('test'));
+  r.advance('set', 'run');
+  r.advance('set', 'review');
+  okay(r.check('test'));
+  r.advance('set', 'verify');
+  r.advance('set', 'docs');
+  refused(r.check(), /baseline failure/);
+  const final = r.advance('set', 'final');
+  put(r.cwd, '.kodforge/' + final.reportFile, '# fixture report');
+}
+
+test('auto rejects a parent pin that imports out-of-scope changes already in the approved checkout', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  const child = repo();
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', child.cwd, 'nested');
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'pin child base');
+  put(r.cwd, 'nested/old.js', '// out of scope before plan approval\n');
+  r.git('-C', 'nested', 'add', 'old.js');
+  r.git('-C', 'nested', '-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-qm', 'pre-existing child change');
+  autoPinFixture(r, ['nested'], ['nested', 'nested/app.js']);
+  r.git('add', 'nested');
+  refused(r.check(), /baseline failure/);
+  const guard = r.hook('plan-gate', 'Bash', { command: 'git commit -m "update child pin"' });
+  assert.match(JSON.parse(guard).hookSpecificOutput.permissionDecisionReason, /Outside approved scope: nested/);
+  refused(r.phase('set', 'reported'), /Outside approved scope: nested/);
+});
+
+test('auto accepts nested parent pins with only the leaf file in approved write scope', () => {
+  const r = repo({ governance: { enforceActivity: false } });
+  const middle = repo();
+  const leaf = repo();
+  const identity = ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test'];
+  middle.git('-c', 'protocol.file.allow=always', 'submodule', 'add', leaf.cwd, 'leaf');
+  middle.git(...identity, 'commit', '-qm', 'pin leaf base');
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'add', middle.cwd, 'middle');
+  r.git('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--recursive');
+  r.git(...identity, 'commit', '-qm', 'pin middle base');
+  autoPinFixture(r, ['middle', 'middle/leaf'], ['middle/leaf/app.js'],
+    () => put(r.cwd, 'middle/leaf/app.js', 'module.exports = true;\n'));
+  for (const [dir, rel] of [['middle/leaf', 'app.js'], ['middle', 'leaf'], ['.', 'middle']]) {
+    r.git('-C', dir, 'add', rel);
+    if (dir === '.') r.git('add', 'app.js', 'tests/red.spec.js', 'docs/plans/fixture.md');
+    refused(r.check(), /baseline failure/);
+    allowed(r.hook('plan-gate', 'Bash', { command: 'git -C ' + dir + ' commit -m "planned change"' }));
+    r.git('-C', dir, ...identity, 'commit', '-qm', 'planned change');
+  }
+  assert.equal(r.advance('set', 'reported').phase, 'reported');
+});
+
 test('related checks select mapped commands, reuse unchanged results, and fall back when unmapped', () => {
   const related = 'node -e "console.log(\'RELATED\')"';
   const r = repo({ relatedTests: { 'app.js': related, 'tests/**': related } });
