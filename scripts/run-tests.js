@@ -83,7 +83,7 @@ c.main(async () => {
       const begin = privateKeyStart.exec(line);
       if (begin && !privateKeyEnd.test(line.slice(begin.index))) privateKey = true;
       const failedTest = goFailed(line);
-      const raw = c.failureLine(line, config, Infinity, failedTest);
+      const raw = c.failureLine(line, config, Infinity, failedTest, true);
       line = c.redact(line);
       tail = (tail + line + newline).slice(-3000);
       if (raw) {

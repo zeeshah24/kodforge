@@ -199,9 +199,9 @@ function goTestFailureContext() {
     return tests.at(-1)?.failed === true;
   };
 }
-function failureLine(line, config = defaults, limit = 240, goFailed = false) {
+function failureLine(line, config = defaults, limit = 240, goFailed = false, stableGoPaths = false) {
   const plain = withoutAnsi(line);
-  const clean = plain.trim();
+  let clean = plain.trim();
   const goLocation = /^(?:vet:\s+)?[^\s][^\r\n]*\.go:\d+(?::\d+)?:\s+\S/i;
   if (!goFailed && /^\s/.test(plain) && goLocation.test(clean)) return '';
   if (matchesPatterns(clean, config.failurePatterns?.ignore) ||
@@ -209,13 +209,16 @@ function failureLine(line, config = defaults, limit = 240, goFailed = false) {
   if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
       !goLocation.test(clean) &&
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
+  if (goFailed && stableGoPaths && goLocation.test(clean)) {
+    clean = clean.replace(/([\\/](?:Test|Benchmark|Fuzz|Example)[^\\/\s"'<>:]*?)\d+(?=[\\/]\d{3}(?!\d))/g, '$1<temp>');
+  }
   return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
     .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 function failureSignature(output, config = defaults) {
   const goFailed = goTestFailureContext();
-  return output.split(/\r?\n/).map(line => failureLine(line, config, 240, goFailed(line))).filter(Boolean).sort().slice(0, 1000);
+  return output.split(/\r?\n/).map(line => failureLine(line, config, 240, goFailed(line), true)).filter(Boolean).sort().slice(0, 1000);
 }
 function newFailureLines(run, baseline) {
   if (!baseline) return run.signature.length;

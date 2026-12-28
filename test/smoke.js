@@ -1873,17 +1873,26 @@ test('persisted Bash, activity and check evidence redact credentials without bre
 test('redacted failure diagnostics still distinguish changes from the baseline', () => {
   const r = repo();
   r.init();
-  put(r.cwd, 'diagnostic.js', "console.error('Error: token=' + require('fs').readFileSync('.kodforge/value', 'utf8')); process.exitCode = 1;");
-  put(r.cwd, '.kodforge/value', 'fixture-expired');
+  put(r.cwd, 'diagnostic.js', [
+    "console.error('--- FAIL: TestFoo (0.01s)');",
+    "console.error('    foo_test.go:12: ' + require('fs').readFileSync('.kodforge/value', 'utf8'));",
+    'process.exitCode = 1;'
+  ].join('\n'));
+  put(r.cwd, '.kodforge/value', '/tmp/TestFoo1234567/001 token=fixture-expired');
   r.advance('commands', 'set', 'test', 'node diagnostic.js');
   okay(r.check('--baseline'));
-  put(r.cwd, '.kodforge/value', 'fixture-invalid');
+  put(r.cwd, '.kodforge/value', '/tmp/TestFoo7654321/001 token=fixture-expired');
+  refused(r.check('test', '--rerun'), /fixture-expired/);
+  put(r.cwd, '.kodforge/value', '/tmp/TestFoo7654321/001 token=fixture-invalid');
   refused(r.check('test', '--rerun'), /fixture-invalid/);
   const rows = core.readJsonl(path.join(r.cwd, '.kodforge/test-runs.jsonl'));
   const baseline = core.readState(r.cwd).baseline.test;
-  assert.deepEqual(rows[1].signature, baseline.signature);
+  assert.deepEqual(rows[2].signature, rows[1].signature);
+  assert.match(rows[1].signature.join('\n'), /\/tmp\/TestFoo7654321\/001/);
+  assert.match(rows[1].tail, /\/tmp\/TestFoo7654321\/001/);
   assert.equal(core.newFailureLines(rows[0], baseline), 0);
-  assert.equal(core.newFailureLines(rows[1], baseline), 1);
+  assert.equal(core.newFailureLines(rows[1], baseline), 0);
+  assert.equal(core.newFailureLines(rows[2], baseline), 1);
   assert.doesNotMatch(JSON.stringify({ rows, baseline }), /fixture-(?:expired|invalid)/);
 });
 
