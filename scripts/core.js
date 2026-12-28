@@ -185,11 +185,25 @@ const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.k
 function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
 }
-function failureLine(line, config = defaults, limit = 240) {
-  const plain = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
+const withoutAnsi = line => line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
+function goTestFailureContext() {
+  const tests = [];
+  return line => {
+    const plain = withoutAnsi(line);
+    if (!plain.trim()) return false;
+    const indent = /^\s*/.exec(plain)[0].length;
+    const marker = /^\s*--- (FAIL|PASS|SKIP):/.exec(plain);
+    if (/^\s*=== /.test(plain)) tests.length = 0;
+    while (tests.length && indent <= tests.at(-1).indent) tests.pop();
+    if (marker) tests.push({ indent, failed: marker[1] === 'FAIL' });
+    return tests.at(-1)?.failed === true;
+  };
+}
+function failureLine(line, config = defaults, limit = 240, goFailed = false) {
+  const plain = withoutAnsi(line);
   const clean = plain.trim();
   const goLocation = /^(?:vet:\s+)?[^\s][^\r\n]*\.go:\d+(?::\d+)?:\s+\S/i;
-  if (/^\s/.test(plain) && goLocation.test(clean)) return '';
+  if (!goFailed && /^\s/.test(plain) && goLocation.test(clean)) return '';
   if (matchesPatterns(clean, config.failurePatterns?.ignore) ||
       /^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b|=+.*\b\d+\s+(?:failed|passed)\b.*=+|=+.*short test summary info.*=+|ok\s+\S+\s+\S+(?:\s+.*)?|(?:\[ERROR\]\s*)?Tests run:\s*\d+,\s*Failures:\s*\d+.*)$/i.test(clean)) return '';
   if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
@@ -199,7 +213,10 @@ function failureLine(line, config = defaults, limit = 240) {
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
     .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
-const failureSignature = (output, config = defaults) => output.split(/\r?\n/).map(line => failureLine(line, config)).filter(Boolean).sort().slice(0, 1000);
+function failureSignature(output, config = defaults) {
+  const goFailed = goTestFailureContext();
+  return output.split(/\r?\n/).map(line => failureLine(line, config, 240, goFailed(line))).filter(Boolean).sort().slice(0, 1000);
+}
 function newFailureLines(run, baseline) {
   if (!baseline) return run.signature.length;
   const useKeys = Array.isArray(run.signatureKeys) && Array.isArray(baseline.signatureKeys);
@@ -439,6 +456,6 @@ function testHarness(root, state, config = defaults, { includeTests = false } = 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs, isRecordedPath, recordedPlanCommitted,
   isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
   diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, requirementKeys, askedSince,
-  failureLine, failureSignature, newFailureLines, redProblem,
+  failureLine, failureSignature, goTestFailureContext, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
   isTestPath, addedSkipMarkers, testHarness });

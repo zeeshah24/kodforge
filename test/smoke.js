@@ -1939,6 +1939,21 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     '\tfoo_test.go:13: expected error: fixture log output',
     '[ERROR] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0'
   ]) assert.equal(core.failureLine(line, config), '', line);
+  const verbose = [
+    '=== RUN   TestFailing',
+    '--- FAIL: TestFailing (0.00s)',
+    '    foo_test.go:12: got wrong value',
+    '    --- PASS: TestFailing/subtest (0.00s)',
+    '        foo_test.go:14: ordinary subtest log',
+    '=== RUN   TestPassing',
+    '--- PASS: TestPassing (0.00s)',
+    '    foo_test.go:20: ordinary passing test log',
+    'FAIL example.com/pkg 0.01s'
+  ].join('\n');
+  const baseline = { signature: core.failureSignature(verbose, config) };
+  assert.ok(baseline.signature.includes('foo_test.go: got wrong value'));
+  assert.ok(!baseline.signature.some(line => line.includes('ordinary')));
+  assert.equal(core.newFailureLines({ signature: core.failureSignature(verbose.replace('wrong value', 'different value'), config) }, baseline), 1);
 });
 
 test('dependency policy is off by default and supports workflow or always scope', () => {

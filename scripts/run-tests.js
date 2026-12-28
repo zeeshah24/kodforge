@@ -72,6 +72,7 @@ c.main(async () => {
     readable.setEncoding('utf8');
     let pending = '';
     let privateKey = false;
+    const goFailed = c.goTestFailureContext();
     const collect = (line, newline = '') => {
       if (privateKey) {
         const end = privateKeyEnd.exec(line);
@@ -81,11 +82,12 @@ c.main(async () => {
       }
       const begin = privateKeyStart.exec(line);
       if (begin && !privateKeyEnd.test(line.slice(begin.index))) privateKey = true;
-      const raw = c.failureLine(line, config, Infinity);
+      const failedTest = goFailed(line);
+      const raw = c.failureLine(line, config, Infinity, failedTest);
       line = c.redact(line);
       tail = (tail + line + newline).slice(-3000);
       if (raw) {
-        failureLines.push({ raw, display: c.failureLine(line, config) || '[REDACTED]' });
+        failureLines.push({ raw, display: c.failureLine(line, config, 240, failedTest) || '[REDACTED]' });
         if (failureLines.length > 2000) sortFailures().splice(1000);
       }
     };
