@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -186,6 +187,13 @@ function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
 }
 const withoutAnsi = line => line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
+const pathSeparator = process.platform === 'win32' ? '[/\\\\]' : '/';
+const tempRoot = path.resolve(os.tmpdir()).replace(/[\\/]$/, '').split(path.sep)
+  .map(part => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join(pathSeparator);
+const goTempPath = new RegExp('(^|[\\s"\\x27=(])(' + tempRoot +
+  pathSeparator + '(?:Test|Benchmark|Fuzz|Example)[^\\\\/\\s"\\x27<>:]*?)\\d+(?=' +
+  pathSeparator + '\\d{3}(?:$|[\\\\/\\s"\\x27),:]))',
+  process.platform === 'win32' ? 'gi' : 'g');
 function goTestFailureContext() {
   const tests = [];
   return line => {
@@ -210,7 +218,7 @@ function failureLine(line, config = defaults, limit = 240, goFailed = false, sta
       !goLocation.test(clean) &&
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
   if (goFailed && stableGoPaths && goLocation.test(clean)) {
-    clean = clean.replace(/([\\/](?:Test|Benchmark|Fuzz|Example)[^\\/\s"'<>:]*?)\d+(?=[\\/]\d{3}(?!\d))/g, '$1<temp>');
+    clean = clean.replace(goTempPath, '$1$2<temp>');
   }
   return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')

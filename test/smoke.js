@@ -1878,22 +1878,27 @@ test('redacted failure diagnostics still distinguish changes from the baseline',
     "console.error('    foo_test.go:12: ' + require('fs').readFileSync('.kodforge/value', 'utf8'));",
     'process.exitCode = 1;'
   ].join('\n'));
-  put(r.cwd, '.kodforge/value', '/tmp/TestFoo1234567/001 token=fixture-expired');
+  const firstTemp = path.join(os.tmpdir(), 'TestFoo1234567', '001');
+  const secondTemp = path.join(os.tmpdir(), 'TestFoo7654321', '001');
+  put(r.cwd, '.kodforge/value', firstTemp + ' token=fixture-expired');
   r.advance('commands', 'set', 'test', 'node diagnostic.js');
   okay(r.check('--baseline'));
-  put(r.cwd, '.kodforge/value', '/tmp/TestFoo7654321/001 token=fixture-expired');
+  put(r.cwd, '.kodforge/value', secondTemp + ' token=fixture-expired');
   refused(r.check('test', '--rerun'), /fixture-expired/);
-  put(r.cwd, '.kodforge/value', '/tmp/TestFoo7654321/001 token=fixture-invalid');
+  put(r.cwd, '.kodforge/value', secondTemp + ' token=fixture-invalid');
   refused(r.check('test', '--rerun'), /fixture-invalid/);
   const rows = core.readJsonl(path.join(r.cwd, '.kodforge/test-runs.jsonl'));
   const baseline = core.readState(r.cwd).baseline.test;
   assert.deepEqual(rows[2].signature, rows[1].signature);
-  assert.match(rows[1].signature.join('\n'), /\/tmp\/TestFoo7654321\/001/);
-  assert.match(rows[1].tail, /\/tmp\/TestFoo7654321\/001/);
+  assert.ok(rows[1].signature.some(line => line.includes(secondTemp)));
+  assert.ok(rows[1].tail.includes(secondTemp));
   assert.equal(core.newFailureLines(rows[0], baseline), 0);
   assert.equal(core.newFailureLines(rows[1], baseline), 0);
   assert.equal(core.newFailureLines(rows[2], baseline), 1);
   assert.doesNotMatch(JSON.stringify({ rows, baseline }), /fixture-(?:expired|invalid)/);
+  const fixture = id => core.failureSignature('--- FAIL: TestFoo\n    foo_test.go:12: ' +
+    path.join(os.tmpdir(), 'fixtures', 'TestCase' + id, '001', 'input'));
+  assert.notDeepEqual(fixture(1), fixture(2));
 });
 
 test('configurable test paths protect multi-stack tests in tests and implement phases', () => {
