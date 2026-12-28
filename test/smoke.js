@@ -15,8 +15,18 @@ const { hasPlanApproval } = require('../scripts/phase/gates');
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-')));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const scripts = path.join(__dirname, '..', 'scripts');
-const cli = (cwd, file, args = [], input, env) => spawnSync(process.execPath, [path.join(scripts, file + '.js'), ...args],
-  { cwd, input: input && JSON.stringify(input), env: { ...process.env, ...env }, encoding: 'utf8' });
+const cli = (cwd, file, args = [], input, env) => {
+  const childEnv = { ...process.env, ...env };
+  if (file === 'dependency-policy') {
+    const home = fs.mkdtempSync(path.join(temp, 'registry-home-'));
+    for (const name of Object.keys(childEnv)) {
+      if (/^(?:npm_config_|pip_|nuget|yarn_npm_registry_server$|uv_)/i.test(name)) delete childEnv[name];
+    }
+    Object.assign(childEnv, { HOME: home, USERPROFILE: home, APPDATA: home, XDG_CONFIG_HOME: home });
+  }
+  return spawnSync(process.execPath, [path.join(scripts, file + '.js'), ...args],
+    { cwd, input: input && JSON.stringify(input), env: childEnv, encoding: 'utf8' });
+};
 const okay = result => { assert.equal(result.status, 0, result.stderr + result.stdout); return result.stdout; };
 const refused = (result, pattern) => { assert.equal(result.status, 1, result.stdout + result.stderr); assert.match(result.stderr, pattern); };
 const verificationBlock = (requirements = {}, unresolved = []) =>
@@ -60,7 +70,7 @@ function repo(config = {}) {
   const skill = name => hook('log-activity', 'Skill', { skill: name });
   const plan = (body = '| app export | check-fixture.js:1 | update contract |', deletions = 'None.') =>
     put(cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + body + '\n\n## Deletions\n' + deletions + '\n');
-  const init = (...flags) => advance('init', 'fixture', ...flags);
+  const init = (...flags) => advance('init', 'fixture', '--interactive', ...flags);
   const configured = (existing = false) => {
     advance('commands', 'set', 'test', 'node check-fixture.js' + (existing ? ' existing' : ''));
     advance('commands', 'set', 'lint', 'node check-fixture.js lint');
@@ -102,7 +112,7 @@ function emptyRepo(ignore) {
   const advance = (...args) => JSON.parse(okay(phase(...args)));
   const identity = { GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.test',
     GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.test' };
-  const init = (...args) => JSON.parse(okay(cli(cwd, 'phase', ['init', 'fixture', ...args], null, identity)));
+  const init = (...args) => JSON.parse(okay(cli(cwd, 'phase', ['init', 'fixture', '--interactive', ...args], null, identity)));
   const hook = (file, tool, input = {}, response = {}) => okay(cli(cwd, file, [],
     { cwd, tool_name: tool, tool_input: input, tool_response: response }));
   const check = (...args) => cli(cwd, 'check', args);
@@ -1342,6 +1352,15 @@ test('light track promotes when its configured file limit is exceeded', () => {
 test('auto runs with one plan approval and pauses for scope or repeated test failures', () => {
   const r = repo({ escalateAfterFailedLoops: 2, governance: { enforceActivity: false } });
   assert.equal(r.init('--auto', '--bugfix').track, 'standard');
+  const defaults = r.advance('init', 'fixture', '--bugfix');
+  assert.equal(defaults.auto, true);
+  assert.equal(defaults.track, 'standard');
+  assert.equal(repo().advance('init', 'fixture', '--interactive').auto, false);
+  assert.equal(repo().advance('init', 'fixture', '--no-auto').auto, false);
+  for (const skill of ['setup', 'ship', 'verify-deploy']) {
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'skills', skill, 'SKILL.md'), 'utf8'),
+      new RegExp('^name: ' + skill + '$', 'm'));
+  }
   r.configured();
   r.advance('commands', 'set', 'build',
     'node -e "if (require(\'fs\').existsSync(\'dist/build-fail\')) { console.error(\'new build failure\'); process.exit(1); }"');
@@ -1761,9 +1780,66 @@ test('shell hooks identify wrapped Git calls and protected writes, not quoted te
     allowed(r.hook('plan-gate', 'Bash', { command }));
   }
   const other = repo();
+  for (const command of ['branch --show-current', 'remote -v', 'config --get remote.origin.url']) {
+    allowed(r.hook('plan-gate', 'Bash', { command: 'git -C "' + other.cwd + '" ' + command }));
+  }
+  denied(r.hook('plan-gate', 'Bash', { command: 'git -C "' + other.cwd + '" remote add origin https://example.test/repo' }));
   other.toVerify(); other.agent('requirements-verifier', undefined, verificationBlock()); other.advance('set', 'docs');
   refused(other.check(), /baseline failure/); other.advance('set', 'final');
   allowed(other.hook('plan-gate', 'Bash', { command: 'git commit -m "Mention git push; git add -A"' }));
+});
+
+test('recorded-only commits are allowed in every phase, without authorizing source or credentials', () => {
+  const r = repo();
+  r.advance('init', 'fixture');
+  r.plan();
+  r.git('add', 'docs/plans/fixture.md');
+  r.git('add', '-f', '.kodforge/state.json');
+  const command = 'git commit -m "Record plan; mention git push and git add -A"';
+  const stateFile = path.join(r.cwd, '.kodforge/state.json');
+  const state = core.readState(r.cwd);
+  for (const phase of core.PHASES) {
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, phase }));
+    allowed(r.hook('plan-gate', 'Bash', { command }));
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  denied(r.hook('plan-gate', 'Bash', { command: command + ' --amend' }));
+  denied(r.hook('plan-gate', 'Bash', { command: command + ' -- app.js' }));
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  r.git('add', 'app.js');
+  denied(r.hook('plan-gate', 'Bash', { command }));
+  r.git('restore', '--staged', 'app.js');
+  put(r.cwd, '.kodforge/requirements.md', 'password=not-a-real-secret\n');
+  r.git('add', '-f', '.kodforge/requirements.md');
+  denied(r.hook('plan-gate', 'Bash', { command }));
+  r.git('restore', '--staged', '.kodforge/requirements.md');
+  allowed(r.hook('plan-gate', 'Bash', { command }));
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-m', 'Record plan');
+  assert.equal(r.git('show', 'HEAD:app.js'), 'module.exports = false;\n');
+});
+
+test('persisted Bash, activity and check evidence redact credentials without breaking command matching', () => {
+  const r = repo();
+  r.init();
+  const action = 'node -e "console.log(\'Password=fixture-db-password;Server=local\')"';
+  const pem = '-----BEGIN PRIVATE KEY-----\nfixture-private-key\n-----END PRIVATE KEY-----';
+  r.advance('commands', 'set', 'test', action);
+  r.hook('log-bash', 'Bash', { command: 'curl -H "Authorization: Bearer fixture-header-token" https://example.test?api_key=fixture-api-key' },
+    { output: 'done\n' + pem, password: 'fixture-bash-password' });
+  r.hook('log-activity', 'SubagentHandback', { message: 'token=fixture-answer-token' }, {}, { agent_id: 'redaction-reviewer' });
+  okay(r.check('--baseline'));
+  okay(r.check('test'));
+  assert.match(okay(r.check('test')), /reused cmd:test/);
+  const base = path.join(r.cwd, '.kodforge');
+  const evidence = ['run-log.jsonl', 'test-runs.jsonl', 'activity.jsonl'].map(file =>
+    core.readJsonl(path.join(base, file)));
+  assert.equal(evidence[0][0].response.includes('done'), true);
+  assert.ok(evidence[1].some(run => run.tail.includes('Server=local')));
+  assert.ok(evidence.every(rows => JSON.stringify(rows).includes('[REDACTED]')));
+  for (const value of ['fixture-db-password', 'fixture-header-token', 'fixture-api-key', 'fixture-bash-password', 'fixture-answer-token', 'fixture-private-key']) {
+    assert.equal(JSON.stringify(evidence).includes(value), false, value);
+  }
+  assert.equal(core.redact(pem), '[REDACTED]');
 });
 
 test('configurable test paths protect multi-stack tests in tests and implement phases', () => {
@@ -1803,6 +1879,11 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
   const config = core.loadConfig(r.cwd);
   for (const line of [
     '--- FAIL: TestAdd (0.00s)',
+    'FAIL example.com/pkg 0.10s',
+    './main.go:12:3: undefined: thing',
+    'vet: ./main.go:12:3: unreachable code',
+    'pkg/check.go:14:8: avoid this pattern (revive)',
+    'pkg/check.go:14:8: unnecessary assignment (SA4006)',
     'error[E0308]: mismatched types',
     "thread 'main' panicked at src/lib.rs:3:5",
     '[ERROR] FooTest.bar:12 expected',
@@ -1810,6 +1891,10 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     'BROKEN custom diagnostic'
   ]) assert.ok(core.failureLine(line, config), line);
   const rustFailure = "thread 'main' panicked at src/lib.rs:3:5";
+  assert.equal(core.failureLine('./main.go:12:3: undefined: thing', config),
+    core.failureLine('./main.go:40:8: undefined: thing', config));
+  assert.equal(core.failureLine('FAIL example.com/pkg 0.10s', config),
+    core.failureLine('FAIL example.com/pkg 1.21s', config));
   assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
     core.failureLine("thread 'main' (678) panicked at src/lib.rs:3:5", config));
   assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
@@ -1851,6 +1936,8 @@ test('dependency policy checks allowed names, effective registry, foreign flags 
   allowed(run('npm i good@1.2 @scope/thing'));
   put(r.cwd, '.npmrc', '# registry=https://packages.codeartifact.example/npm/\n@scope:registry=https://packages.codeartifact.example/npm/\n');
   denied(run('npm ci'));
+  allowed(run('npm ci --help'));
+  allowed(run('npm ls --registry=https://outside.example'));
   put(r.cwd, '.npmrc', 'registry=https://packages.codeartifact.example/npm/\n');
   allowed(run('npm ci'));
   denied(run('npm add good --registry=https://outside.example'));

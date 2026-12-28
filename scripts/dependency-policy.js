@@ -84,6 +84,8 @@ function install(name, args) {
 const valueOpts = ['--version', '-v', '--prefix', '--workspace', '-w', '--cache', '--target', '-t', '--outputdirectory',
   '--framework', '-f', '--project', '--directory', '--group', '--platform', '--python', '--configfile'];
 function assess(command, policy, root, cwd) {
+  if (command.name === 'npm' && /^(?:install|i|add|ci)$/.test(command.args[0]) &&
+      command.args.length === 2 && command.args[1] === '--help') return '';
   const found = install(command.name, command.args);
   if (!found) return '';
   const [eco, args] = found;

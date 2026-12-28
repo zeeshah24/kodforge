@@ -3,6 +3,7 @@
 const { spawn } = require('node:child_process');
 const c = require('./core');
 const ws = require('./workspace');
+const { privateKeyStart, privateKeyEnd } = require('./redact');
 
 c.main(async () => {
   const args = process.argv.slice(2);
@@ -46,7 +47,7 @@ c.main(async () => {
   if (fingerprint && !baseline && !rerun && state.phase !== 'tests') {
     const previous = c.readJsonl(log);
     const lastOther = isTest(label) && previous.findLast(row => !isTest(row.label) && !row.reusedFrom);
-    cached = previous.findLast(row => row.label === label && row.command === command &&
+    cached = previous.findLast(row => row.label === label && c.sameCommand(row, command, true) &&
       row.fingerprint === fingerprint && !row.baseline &&
       (!isTest(label) || !!generated && row.generatedInputs === generated) &&
       (!lastOther || (row.reusedFrom || row.ts) > lastOther.ts) &&
@@ -68,7 +69,18 @@ c.main(async () => {
   function stream(readable, writable) {
     readable.setEncoding('utf8');
     let pending = '';
-    const collect = line => {
+    let privateKey = false;
+    const collect = (line, newline = '') => {
+      if (privateKey) {
+        const end = privateKeyEnd.exec(line);
+        if (!end) return;
+        line = line.slice(end.index + end[0].length);
+        privateKey = false;
+      }
+      const begin = privateKeyStart.exec(line);
+      if (begin && !privateKeyEnd.test(line.slice(begin.index))) privateKey = true;
+      line = c.redact(line);
+      tail = (tail + line + newline).slice(-3000);
       const failure = c.failureLine(line, config);
       if (failure) {
         failureLines.push(failure);
@@ -77,10 +89,9 @@ c.main(async () => {
     };
     readable.on('data', data => {
       writable.write(data);
-      tail = (tail + data).slice(-3000);
       const lines = (pending + data).split(/\r?\n/);
       pending = lines.pop();
-      for (const line of lines) collect(line);
+      for (const line of lines) collect(line, '\n');
     });
     readable.on('end', () => collect(pending));
   }
@@ -99,14 +110,15 @@ c.main(async () => {
   const latest = c.readState(root);
   if (latest.history[0].ts !== state.history[0].ts) throw new Error('Workflow changed while the command ran; results were not recorded.');
   c.appendJsonl(log, {
-    ts, phase: state.phase, label, note, cwd: root, command, exitCode, signature, tail,
+    ts, phase: state.phase, label, note, cwd: root, command, commandKey: c.commandKey(command),
+    normalizedCommandKey: c.commandKey(normalized), exitCode, signature, tail,
     ...(baseline ? { baseline } : {}),
     ...(generated && generated === ws.generatedInputsFingerprint(root, latest, config) ? { generatedInputs: generated } : {}),
     ...(fingerprint && fingerprint === ws.fingerprint(root, latest, config, true) ? { fingerprint } : {}),
     ...(exitCode ? redContext : {})
   });
   if (baseline && latest.commands[exact] === state.commands[exact]) {
-    latest.baseline[exact] = { command, exitCode, signature, ts };
+    latest.baseline[exact] = { command: c.redact(command), exitCode, signature, ts };
     c.writeState(root, latest);
   }
   process.exitCode = exitCode;

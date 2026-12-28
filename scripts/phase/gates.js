@@ -92,7 +92,7 @@ function context(root, state) {
     const reopenTime = lightReopen() ? state.reopens.at(-1).ts : '';
     const start = [time, reopenTime].sort().at(-1);
     const rows = c.readJsonl(c.workflow(root, 'test-runs.jsonl')).filter(row => row.ts >= start &&
-      (!name || (row.label === 'cmd:' + name && c.normalizeCommand(row.command) === c.normalizeCommand(state.commands[name]))));
+      (!name || (row.label === 'cmd:' + name && c.sameCommand(row, state.commands[name]))));
     return rows;
   };
   const testCommand = () => state.commands.test ? 'test' : null;
@@ -103,7 +103,7 @@ function context(root, state) {
     if (!related) return full.at(-1);
     const fingerprint = ws.fingerprint(root, state, config, true);
     return [...full, ...runSince(null, start).filter(row => row.label === 'related:test' &&
-      row.command === JSON.stringify(related) && row.fingerprint === fingerprint)].sort((a, b) => a.ts.localeCompare(b.ts)).at(-1);
+      c.sameCommand(row, JSON.stringify(related), true) && row.fingerprint === fingerprint)].sort((a, b) => a.ts.localeCompare(b.ts)).at(-1);
   }
   function finalCheckProblems() {
     const usedRelated = runSince(null, c.effectiveEnter(state, 'implement')).some(row => row.label === 'related:test');
@@ -143,7 +143,7 @@ function context(root, state) {
     const requirements = Object.entries(c.requirementSnapshot(root));
     return runSince(testCommand(), state.history[0].ts).filter(run => run.phase === 'tests' &&
       (run.requirements ? requirements.every(([id, text]) =>
-        JSON.stringify(run.requirements[id]) === JSON.stringify(text)) : run.ts >= start));
+        JSON.stringify(run.requirements[id]) === JSON.stringify(c.redact(text))) : run.ts >= start));
   }
   const failingTestRun = runs => runs.findLast(run => !c.redProblem(run, state.baseline.test));
   function testsChangedSinceRed() {
@@ -165,10 +165,16 @@ function context(root, state) {
       const before = repo.key ? state.repositorySnapshots?.[repo.key] || {} : c.loadSnapshot(root);
       const after = c.snapshot(repo.root, config);
       const finalHead = repo.key ? state.repositoryFinalHeads?.[repo.key] : state.finalHead;
+      const expectedHead = state.repositoryHeads?.[repo.key] || repo.base;
+      const recordedHead = () => {
+        const changes = c.git(repo.root, ['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', expectedHead, 'HEAD']);
+        return changes !== null && changes.split('\0').filter(Boolean).every(c.isRecordedPath) &&
+          c.git(repo.root, ['merge-base', '--is-ancestor', expectedHead, 'HEAD']) !== null;
+      };
       if (repo.key && (fs.realpathSync(repo.root) !== repo.root || c.repoRoot(repo.root) !== repo.root ||
           c.git(repo.root, ['symbolic-ref', '-q', 'HEAD'])?.trim() !== repo.branch ||
           (state.phase !== 'final' && state.phase !== 'reported' &&
-            c.git(repo.root, ['rev-parse', 'HEAD'])?.trim() !== (state.repositoryHeads?.[repo.key] || repo.base)))) {
+            c.git(repo.root, ['rev-parse', 'HEAD'])?.trim() !== expectedHead && !recordedHead()))) {
         problems.push('Approved repository changed checkout: ' + repo.key + '. Restore its approved checkout or reapprove the plan.');
       }
       const coveredBySubmodule = rel => ws.mirroredGitlink(root, state, repo, rel) ||
@@ -181,6 +187,7 @@ function context(root, state) {
       if (c.PHASES.indexOf(state.phase) >= c.PHASES.indexOf('approved')) {
         for (const rel of c.changedBetween(before, after)) {
           if (!c.isWorkflow(rel) && !coveredBySubmodule(rel) &&
+              !c.recordedPlanCommitted(repo.root, rel, before, after) &&
               !ws.scoped(state, config, ws.qualified(repo, rel)) &&
               !(state.phase === 'final' && !forbidden.includes(rel))) outside.add(ws.qualified(repo, rel));
         }

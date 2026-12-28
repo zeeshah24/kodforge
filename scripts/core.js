@@ -31,6 +31,11 @@ function loadConfig(root) {
   return fs.existsSync(file) ? merge(defaults, JSON.parse(fs.readFileSync(file, 'utf8'))) : defaults;
 }
 const isWorkflow = rel => /^(?:\.kodforge|\.kodforge-[^/]*)\//i.test(rel);
+const isRecordedPlan = rel => /^docs\/plans\/.+\.md$/i.test(rel);
+const isRecordedPath = rel => isRecordedPlan(rel) ||
+  /^\.kodforge\/(?:state\.json|requirements\.md|report-[a-z0-9_-]+-v\d+\.md)$/i.test(rel);
+const recordedPlanCommitted = (root, rel, before, after) => isRecordedPlan(rel) && Object.hasOwn(before, rel) &&
+  !Object.hasOwn(after, rel) && before[rel] === (git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim() || 'DELETED');
 const isDocs = rel => /^(?:docs\/)|\.md$/i.test(rel);
 const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile)$/i.test(rel);
 const protectedPath = rel => /(?:^|\/)\.claude\/(?:settings[^/]*\.json(?:$|\/)|hooks(?:$|\/))/i.test(rel)
@@ -78,6 +83,7 @@ function phaseExitPaths(root, state, config, before, after) {
   const committedInFinal = state.phase === 'final' && state.finalHead !== git(root, ['rev-parse', 'HEAD'])?.trim();
   return changedBetween(before, after).filter(rel => {
     if (isWorkflow(rel) || rel === 'kodforge.config.json') return false;
+    if (recordedPlanCommitted(root, rel, before, after)) return false;
     if (!Object.hasOwn(after, rel) && fs.existsSync(path.join(root, rel)) &&
         matchesAny(rel, config.ignoreUntracked || [], '') &&
         git(root, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel]) === null) return false;
@@ -182,6 +188,7 @@ function failureLine(line, config = defaults) {
   if (matchesPatterns(clean, config.failurePatterns?.ignore) ||
       /^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b|=+.*\b\d+\s+(?:failed|passed)\b.*=+|=+.*short test summary info.*=+|ok\s+\S+\s+\S+(?:\s+.*)?|(?:\[ERROR\]\s*)?Tests run:\s*\d+,\s*Failures:\s*\d+.*)$/i.test(clean)) return '';
   if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
+      !/^(?:vet:\s+)?[^\r\n]+\.go:\d+(?::\d+)?:\s+\S/i.test(clean) &&
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
   return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
@@ -423,7 +430,7 @@ function testHarness(root, state, config = defaults, { includeTests = false } = 
   return hashes;
 }
 
-module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
+module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs, isRecordedPath, recordedPlanCommitted,
   isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
   diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, askedSince,
   failureLine, failureSignature, newFailureLines, redProblem,

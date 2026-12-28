@@ -2,6 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { redact } = require('./redact');
 
 const PHASES = 'explore clarify plan approved scaffold tests implement refactor run review verify docs final reported'.split(' ');
 const workflow = (root, file) => path.join(root, '.kodforge', file);
@@ -33,10 +35,16 @@ function readJsonl(file) {
     throw error;
   }
 }
-const appendJsonl = (file, item) => fs.appendFileSync(file, JSON.stringify(item) + '\n');
+const appendJsonl = (file, item) => fs.appendFileSync(file, JSON.stringify(redact(item)) + '\n');
 const reportName = state => 'report-' + (state.story || slug(state.feature)).toLowerCase() + '-v' + (1 + (state.reopens?.length || 0)) + '.md';
 const archiveTag = state => state.story || slug(state.feature).slice(0, 10);
 const normalizeCommand = command => command.trim().replace(/\s+/g, ' ');
+const commandKey = command => createHash('sha256').update(command).digest('hex');
+const sameCommand = (row, command, exact = false) => {
+  const key = exact ? row.commandKey : row.normalizedCommandKey;
+  if (key) return key === commandKey(exact ? command : normalizeCommand(command));
+  return exact ? row.command === command : typeof row.command === 'string' && normalizeCommand(row.command) === normalizeCommand(command);
+};
 function main(callback) {
   Promise.resolve().then(callback).catch(error => {
     console.error('kodforge: ' + error.message);
@@ -50,4 +58,4 @@ const requireRoot = () => {
 };
 
 module.exports = { PHASES, workflow, slug, relative, findRoot, readState, writeState, writeJson, readJsonl,
-  appendJsonl, reportName, archiveTag, normalizeCommand, main, requireRoot };
+  appendJsonl, reportName, archiveTag, normalizeCommand, commandKey, sameCommand, main, requireRoot, redact };

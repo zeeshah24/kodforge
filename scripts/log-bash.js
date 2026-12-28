@@ -11,7 +11,7 @@ function warn(root, state) {
     if (!config.instantWarnings) return;
     const before = c.loadSnapshot(root);
     const after = c.snapshot(root, config);
-    const paths = c.phaseExitPaths(root, state, config, before, after);
+    const paths = c.phaseExitPaths(root, state, config, before, after).map(c.redact);
     const file = c.workflow(root, 'warnings.json');
     let current;
     try { current = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
@@ -32,7 +32,8 @@ function warn(root, state) {
 
 hook(({ tool_name: tool, tool_input: input = {}, tool_response: result }, cwd, root, state) => {
   if (!state || state.phase === 'reported') return;
-  const text = typeof result === 'string' ? result : JSON.stringify(result ?? '');
+  const clean = c.redact(result ?? '');
+  const text = typeof clean === 'string' ? clean : JSON.stringify(clean);
   const response = text.length > 4000 ? text.slice(0, 2000) + '\n…\n' + text.slice(-2000) : text;
   c.appendJsonl(c.workflow(root, 'run-log.jsonl'), { ts: new Date().toISOString(), phase: state.phase, command: input.command, response });
   if (['Bash', 'PowerShell'].includes(tool)) warn(root, state);
