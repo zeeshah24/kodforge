@@ -8,7 +8,20 @@ const value = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;,}"']+/.source;
 const assignment = new RegExp('(?<![\\w.-])(["\\x27]?' + secret + '["\\x27]?\\s*(?:=|:)\\s*)(' + value + ')', 'gi');
 const flag = new RegExp('((?:^|\\s)--' + secret + '\\s+)(' + value + ')', 'gi');
 const basicUser = /(^|\s)((?:-u(?:[ \t]+|(?=[^\s-]))|--(?:proxy-)?user(?:[ \t]+|=)))("[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s"'\\:]+:[^\s"'\\]+)/g;
-const dockerUser = /\bdocker(?:\.exe)?\s+(?:run|exec|create)\b[^;&|\r\n]*$/i;
+const containerOptions = /(?:^|[\s"';&|])(?:docker|podman)(?:\.exe)?[ \t]+(?:run|exec|create)\b([^;&|\r\n]*)$/i;
+function containerUser(option, prefix) {
+  if (!/^(?:-u|--user)(?:\s|=|$)/.test(option)) return false;
+  const options = containerOptions.exec(prefix)?.[1];
+  if (options === undefined) return false;
+  const args = options.match(/(?:[^ \t"']+|"[^"]*"|'[^']*')+/g) || [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (/^-[ditP]+$|^--(?:rm|interactive|tty|detach|privileged|init|read-only|publish-all)(?:=(?:true|false))?$/.test(arg)) continue;
+    if (!/^(?:-[ewvpl]|--(?:name|env|env-file|workdir|volume|mount|publish|label|network|entrypoint|platform))(?:=|$)/.test(arg)) return false;
+    if (!arg.includes('=') && (!args[++i] || args[i].startsWith('-'))) return false;
+  }
+  return true;
+}
 function redactText(input) {
   return input
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, hidden)
@@ -16,7 +29,7 @@ function redactText(input) {
       (_, prefix) => prefix + hidden)
     .replace(/((?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^/\s:@]+:)[^@\s/]+@/gi, '$1' + hidden + '@')
     .replace(basicUser, (match, space, option, credentials, offset, text) =>
-      /^\d+:\d+$/.test(credentials.replace(/^["']|["']$/g, '')) && dockerUser.test(text.slice(0, offset))
+      /^\d+:\d+$/.test(credentials.replace(/^["']|["']$/g, '')) && containerUser(option, text.slice(0, offset))
         ? match : space + option + hidden)
     .replace(assignment, (_, prefix, old) => prefix + (/^["']/.test(old) ? old[0] + hidden + old[0] : hidden))
     .replace(flag, (_, prefix) => prefix + hidden)
