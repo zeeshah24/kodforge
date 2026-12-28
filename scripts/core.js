@@ -179,6 +179,8 @@ function requirementSnapshot(root) {
   return requirements;
 }
 const requirementIds = root => Object.keys(requirementSnapshot(root)).sort();
+const requirementKeys = root => Object.fromEntries(Object.entries(requirementSnapshot(root))
+  .map(([id, text]) => [id, lib.commandKey(JSON.stringify(text))]));
 const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
 function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
@@ -436,7 +438,7 @@ function testHarness(root, state, config = defaults, { includeTests = false } = 
 
 module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs, isRecordedPath, recordedPlanCommitted,
   isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
-  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, askedSince,
+  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, requirementKeys, askedSince,
   failureLine, failureSignature, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
   isTestPath, addedSkipMarkers, testHarness });

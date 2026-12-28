@@ -62,7 +62,7 @@ c.main(async () => {
     return;
   }
   const redContext = state.phase === 'tests' && (label === 'cmd:test' || !test) ? {
-    requirements: c.requirementSnapshot(root),
+    requirementKeys: c.requirementKeys(root),
     testFiles: ws.harness(root, state, config, { includeTests: true })
   } : {};
   let tail = '';

@@ -574,7 +574,7 @@ test('returning to tests keeps red evidence and exposes edited and removed tests
 
 test('re-approval keeps red evidence only for requirements covered by the earlier run', () => {
   const r = repo();
-  const requirements = '- R1: Preserve behavior.\n';
+  const requirements = '- R1: Preserve behavior; token: optional.\n';
   r.toImplement(false, requirements);
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   const reapprove = text => {
@@ -588,6 +588,8 @@ test('re-approval keeps red evidence only for requirements covered by the earlie
   };
   reapprove('# Requirements\n\n' + requirements);
   r.advance('set', 'implement');
+  reapprove(requirements.replace('token: optional', 'token: required'));
+  refused(r.phase('set', 'implement'), /a red run must fail/);
   reapprove('- R1: Preserve the updated behavior.\n');
   refused(r.phase('set', 'implement'), /a red run must fail/);
   reapprove(requirements + '- R2: Cover a new case.\n');

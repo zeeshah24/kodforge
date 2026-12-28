@@ -140,10 +140,11 @@ function context(root, state) {
   }
   function failingTestRuns() {
     const start = c.effectiveEnter(state, 'tests');
-    const requirements = Object.entries(c.requirementSnapshot(root));
+    const requirements = Object.entries(c.requirementKeys(root));
     return runSince(testCommand(), state.history[0].ts).filter(run => run.phase === 'tests' &&
-      (run.requirements ? requirements.every(([id, text]) =>
-        JSON.stringify(run.requirements[id]) === JSON.stringify(c.redact(text))) : run.ts >= start));
+      (run.requirementKeys ? requirements.every(([id, key]) => run.requirementKeys[id] === key) :
+        run.requirements ? requirements.every(([id, key]) =>
+          Object.hasOwn(run.requirements, id) && c.commandKey(JSON.stringify(run.requirements[id])) === key) : run.ts >= start));
   }
   const failingTestRun = runs => runs.findLast(run => !c.redProblem(run, state.baseline.test));
   function testsChangedSinceRed() {
