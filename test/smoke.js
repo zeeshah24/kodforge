@@ -1916,6 +1916,8 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     '==== 1 failed, 2 passed in 0.12s ====',
     '================ short test summary info ================',
     'ok  example.com/pkg 0.01s',
+    '    foo_test.go:12: ordinary output from a passing Go test',
+    '\tfoo_test.go:13: expected error: fixture log output',
     '[ERROR] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0'
   ]) assert.equal(core.failureLine(line, config), '', line);
 });

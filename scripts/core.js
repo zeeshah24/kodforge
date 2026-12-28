@@ -184,11 +184,14 @@ function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
 }
 function failureLine(line, config = defaults) {
-  const clean = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '').trim();
+  const plain = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
+  const clean = plain.trim();
+  const goLocation = /^(?:vet:\s+)?[^\s][^\r\n]*\.go:\d+(?::\d+)?:\s+\S/i;
+  if (/^\s/.test(plain) && goLocation.test(clean)) return '';
   if (matchesPatterns(clean, config.failurePatterns?.ignore) ||
       /^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b|=+.*\b\d+\s+(?:failed|passed)\b.*=+|=+.*short test summary info.*=+|ok\s+\S+\s+\S+(?:\s+.*)?|(?:\[ERROR\]\s*)?Tests run:\s*\d+,\s*Failures:\s*\d+.*)$/i.test(clean)) return '';
   if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
-      !/^(?:vet:\s+)?[^\r\n]+\.go:\d+(?::\d+)?:\s+\S/i.test(clean) &&
+      !goLocation.test(clean) &&
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
   return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
