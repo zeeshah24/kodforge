@@ -4,6 +4,15 @@ Notable user-facing changes are recorded here.
 
 ## [Unreleased]
 
+## [0.5.0]
+
+- Default to auto mode; use `--interactive` or `--no-auto` to opt out.
+- Add `/kodforge:setup`, `/kodforge:ship`, and read-only `/kodforge:verify-deploy`.
+- Allow recorded-content-only commits in every phase and fix false denials for common Git inspection commands and npm install help.
+- Recognize Go compiler, vet, and linter diagnostics in failure comparisons.
+- Isolate dependency-policy tests from developer registry settings.
+- Redact recognized credentials from persisted logs.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

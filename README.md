@@ -24,17 +24,25 @@ Test-first, evidence-gated AI development (AI-DLC) for Claude Code, for existing
 /kodforge:feature docs/requirements/my-feature.md
 ```
 
-It stops and asks you to approve the plan before writing tests.
+It asks you to approve the plan before writing tests, then continues in the same turn once you approve.
 
 ## Pick a mode
 
 | Mode | Command | Use when |
 | --- | --- | --- |
-| standard (default) | `/kodforge:feature <requirements>` | Features with several files |
+| auto (default) | `/kodforge:feature <requirements>` | One plan approval through local commit; pauses for risk, scope changes, budget or repeated failures |
+| `--interactive` | `/kodforge:feature <requirements> --interactive` | Stop after presenting the plan and ask separately before committing |
 | `--light` | `/kodforge:feature <requirements> --light` | You want to skip clarify, refactor and docs |
-| `--bugfix` | `/kodforge:feature <requirements> --bugfix` | A small fix within `governance.bugfixMaxLines`, with no plan pause |
-| `--auto` | `/kodforge:feature <requirements> --auto` | One plan approval through local commit; pauses for risk, scope changes, budget or repeated failures |
+| `--bugfix` | `/kodforge:feature <requirements> --bugfix --interactive` | A small fix within `governance.bugfixMaxLines`, with no plan pause |
 | `--greenfield` | `/kodforge:feature <requirements> --greenfield` | An empty or new repo |
+
+`--no-auto` is an alias for `--interactive`; `--auto` is still accepted. Bugfix requests in auto mode use the standard track so they still require approval.
+
+## Set up and ship
+
+- `/kodforge:setup` helps configure repository checks and ignore workflow files before a run.
+- `/kodforge:ship` reviews a reported run and prepares it for delivery. Publishing requires developer approval.
+- `/kodforge:verify-deploy <URL or environment>` checks an existing deployment against the recorded requirements without modifying it.
 
 ## How a run works
 

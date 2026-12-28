@@ -15,8 +15,18 @@ const { hasPlanApproval } = require('../scripts/phase/gates');
 const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'kodforge-smoke-')));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const scripts = path.join(__dirname, '..', 'scripts');
-const cli = (cwd, file, args = [], input, env) => spawnSync(process.execPath, [path.join(scripts, file + '.js'), ...args],
-  { cwd, input: input && JSON.stringify(input), env: { ...process.env, ...env }, encoding: 'utf8' });
+const cli = (cwd, file, args = [], input, env) => {
+  const childEnv = { ...process.env, ...env };
+  if (file === 'dependency-policy') {
+    const home = fs.mkdtempSync(path.join(temp, 'registry-home-'));
+    for (const name of Object.keys(childEnv)) {
+      if (/^(?:npm_config_|pip_|nuget|yarn_npm_registry_server$|uv_)/i.test(name)) delete childEnv[name];
+    }
+    Object.assign(childEnv, { HOME: home, USERPROFILE: home, APPDATA: home, XDG_CONFIG_HOME: home });
+  }
+  return spawnSync(process.execPath, [path.join(scripts, file + '.js'), ...args],
+    { cwd, input: input && JSON.stringify(input), env: childEnv, encoding: 'utf8' });
+};
 const okay = result => { assert.equal(result.status, 0, result.stderr + result.stdout); return result.stdout; };
 const refused = (result, pattern) => { assert.equal(result.status, 1, result.stdout + result.stderr); assert.match(result.stderr, pattern); };
 const verificationBlock = (requirements = {}, unresolved = []) =>
@@ -60,7 +70,7 @@ function repo(config = {}) {
   const skill = name => hook('log-activity', 'Skill', { skill: name });
   const plan = (body = '| app export | check-fixture.js:1 | update contract |', deletions = 'None.') =>
     put(cwd, 'docs/plans/fixture.md', '# Plan\n\n## Consumers\n' + body + '\n\n## Deletions\n' + deletions + '\n');
-  const init = (...flags) => advance('init', 'fixture', ...flags);
+  const init = (...flags) => advance('init', 'fixture', '--interactive', ...flags);
   const configured = (existing = false) => {
     advance('commands', 'set', 'test', 'node check-fixture.js' + (existing ? ' existing' : ''));
     advance('commands', 'set', 'lint', 'node check-fixture.js lint');
@@ -102,7 +112,7 @@ function emptyRepo(ignore) {
   const advance = (...args) => JSON.parse(okay(phase(...args)));
   const identity = { GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.test',
     GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.test' };
-  const init = (...args) => JSON.parse(okay(cli(cwd, 'phase', ['init', 'fixture', ...args], null, identity)));
+  const init = (...args) => JSON.parse(okay(cli(cwd, 'phase', ['init', 'fixture', '--interactive', ...args], null, identity)));
   const hook = (file, tool, input = {}, response = {}) => okay(cli(cwd, file, [],
     { cwd, tool_name: tool, tool_input: input, tool_response: response }));
   const check = (...args) => cli(cwd, 'check', args);
@@ -564,7 +574,7 @@ test('returning to tests keeps red evidence and exposes edited and removed tests
 
 test('re-approval keeps red evidence only for requirements covered by the earlier run', () => {
   const r = repo();
-  const requirements = '- R1: Preserve behavior.\n';
+  const requirements = '- R1: Preserve behavior; token: optional.\n';
   r.toImplement(false, requirements);
   put(r.cwd, 'app.js', 'module.exports = true;\n');
   const reapprove = text => {
@@ -578,6 +588,8 @@ test('re-approval keeps red evidence only for requirements covered by the earlie
   };
   reapprove('# Requirements\n\n' + requirements);
   r.advance('set', 'implement');
+  reapprove(requirements.replace('token: optional', 'token: required'));
+  refused(r.phase('set', 'implement'), /a red run must fail/);
   reapprove('- R1: Preserve the updated behavior.\n');
   refused(r.phase('set', 'implement'), /a red run must fail/);
   reapprove(requirements + '- R2: Cover a new case.\n');
@@ -1342,6 +1354,15 @@ test('light track promotes when its configured file limit is exceeded', () => {
 test('auto runs with one plan approval and pauses for scope or repeated test failures', () => {
   const r = repo({ escalateAfterFailedLoops: 2, governance: { enforceActivity: false } });
   assert.equal(r.init('--auto', '--bugfix').track, 'standard');
+  const defaults = r.advance('init', 'fixture', '--bugfix');
+  assert.equal(defaults.auto, true);
+  assert.equal(defaults.track, 'standard');
+  assert.equal(repo().advance('init', 'fixture', '--interactive').auto, false);
+  assert.equal(repo().advance('init', 'fixture', '--no-auto').auto, false);
+  for (const skill of ['setup', 'ship', 'verify-deploy']) {
+    assert.match(fs.readFileSync(path.join(__dirname, '..', 'skills', skill, 'SKILL.md'), 'utf8'),
+      new RegExp('^name: ' + skill + '$', 'm'));
+  }
   r.configured();
   r.advance('commands', 'set', 'build',
     'node -e "if (require(\'fs\').existsSync(\'dist/build-fail\')) { console.error(\'new build failure\'); process.exit(1); }"');
@@ -1761,9 +1782,128 @@ test('shell hooks identify wrapped Git calls and protected writes, not quoted te
     allowed(r.hook('plan-gate', 'Bash', { command }));
   }
   const other = repo();
+  for (const command of ['branch --show-current', 'remote -v', 'config --get remote.origin.url']) {
+    allowed(r.hook('plan-gate', 'Bash', { command: 'git -C "' + other.cwd + '" ' + command }));
+  }
+  denied(r.hook('plan-gate', 'Bash', { command: 'git -C "' + other.cwd + '" remote add origin https://example.test/repo' }));
   other.toVerify(); other.agent('requirements-verifier', undefined, verificationBlock()); other.advance('set', 'docs');
   refused(other.check(), /baseline failure/); other.advance('set', 'final');
   allowed(other.hook('plan-gate', 'Bash', { command: 'git commit -m "Mention git push; git add -A"' }));
+});
+
+test('recorded-only commits are allowed in every phase, without authorizing source or credentials', () => {
+  const r = repo();
+  r.advance('init', 'fixture');
+  r.plan();
+  r.git('add', 'docs/plans/fixture.md');
+  r.git('add', '-f', '.kodforge/state.json');
+  const command = 'git commit -m "Record plan; mention git push and git add -A"';
+  const stateFile = path.join(r.cwd, '.kodforge/state.json');
+  const state = core.readState(r.cwd);
+  for (const phase of core.PHASES) {
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, phase }));
+    allowed(r.hook('plan-gate', 'Bash', { command }));
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  const basicCommands = [
+    'curl -u example:fixture-basic-short https://example.test',
+    'curl --user="example:fixture basic quoted" https://example.test',
+    'curl https://example:fixture-basic-url@example.test'
+  ];
+  for (const test of basicCommands) {
+    assert.match(core.redact(test), /\[REDACTED\]/);
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test } }));
+    r.git('add', '-f', '.kodforge/state.json');
+    denied(r.hook('plan-gate', 'Bash', { command }));
+  }
+  for (const test of ['docker run --rm --name fixture --user 1000:1000 example.test/image',
+    'podman run -u "1000:1000" example.test/image',
+    '/usr/bin/docker run --pull=always --user 1000:1000 example.test/image',
+    '"/opt/tools with spaces/podman" run --pull always --user 1000:1000 example.test/image',
+    '"C:\\Program Files\\Docker\\docker.exe" run --memory=512m --user 1000:1000 example.test/image']) {
+    assert.equal(core.redact(test), test);
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test } }));
+    r.git('add', '-f', '.kodforge/state.json');
+    allowed(r.hook('plan-gate', 'Bash', { command }));
+  }
+  assert.match(core.redact('curl -u 1000:1000 https://example.test'), /\[REDACTED\]/);
+  const nested = 'docker run --rm example.test/image curl -u 1234:5678 https://example.test';
+  assert.match(core.redact(nested), /curl -u \[REDACTED\]/);
+  assert.equal(core.redact('/usr/bin/docker run --pull=always --user 1000:1000 example.test/image curl -u 1234:5678 https://example.test'),
+    '/usr/bin/docker run --pull=always --user 1000:1000 example.test/image curl -u [REDACTED] https://example.test');
+  fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test: nested } }));
+  r.git('add', '-f', '.kodforge/state.json');
+  denied(r.hook('plan-gate', 'Bash', { command }));
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  r.git('add', '-f', '.kodforge/state.json');
+  denied(r.hook('plan-gate', 'Bash', { command: command + ' --amend' }));
+  denied(r.hook('plan-gate', 'Bash', { command: command + ' -- app.js' }));
+  put(r.cwd, 'app.js', 'module.exports = true;\n');
+  r.git('add', 'app.js');
+  denied(r.hook('plan-gate', 'Bash', { command }));
+  r.git('restore', '--staged', 'app.js');
+  put(r.cwd, '.kodforge/requirements.md', 'password=not-a-real-secret\n');
+  r.git('add', '-f', '.kodforge/requirements.md');
+  denied(r.hook('plan-gate', 'Bash', { command }));
+  r.git('restore', '--staged', '.kodforge/requirements.md');
+  allowed(r.hook('plan-gate', 'Bash', { command }));
+  r.git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.test', 'commit', '-m', 'Record plan');
+  assert.equal(r.git('show', 'HEAD:app.js'), 'module.exports = false;\n');
+});
+
+test('persisted Bash, activity and check evidence redact credentials without breaking command matching', () => {
+  const r = repo();
+  r.init();
+  const action = 'node -e "console.log(\'Password=fixture-db-password;Server=local\')"';
+  const pem = '-----BEGIN PRIVATE KEY-----\nfixture-private-key\n-----END PRIVATE KEY-----';
+  r.advance('commands', 'set', 'test', action);
+  r.hook('log-bash', 'Bash', { command: 'curl -H "Authorization: Bearer fixture-header-token" https://example.test?api_key=fixture-api-key' },
+    { output: 'done\n' + pem, password: 'fixture-bash-password' });
+  r.hook('log-activity', 'SubagentHandback', { message: 'token=fixture-answer-token' }, {}, { agent_id: 'redaction-reviewer' });
+  okay(r.check('--baseline'));
+  okay(r.check('test'));
+  assert.match(okay(r.check('test')), /reused cmd:test/);
+  const base = path.join(r.cwd, '.kodforge');
+  const evidence = ['run-log.jsonl', 'test-runs.jsonl', 'activity.jsonl'].map(file =>
+    core.readJsonl(path.join(base, file)));
+  assert.equal(evidence[0][0].response.includes('done'), true);
+  assert.ok(evidence[1].some(run => run.tail.includes('Server=local')));
+  assert.ok(evidence.every(rows => JSON.stringify(rows).includes('[REDACTED]')));
+  for (const value of ['fixture-db-password', 'fixture-header-token', 'fixture-api-key', 'fixture-bash-password', 'fixture-answer-token', 'fixture-private-key']) {
+    assert.equal(JSON.stringify(evidence).includes(value), false, value);
+  }
+  assert.equal(core.redact(pem), '[REDACTED]');
+});
+
+test('redacted failure diagnostics still distinguish changes from the baseline', () => {
+  const r = repo();
+  r.init();
+  put(r.cwd, 'diagnostic.js', [
+    "console.error('--- FAIL: TestFoo (0.01s)');",
+    "console.error('    foo_test.go:12: ' + require('fs').readFileSync('.kodforge/value', 'utf8'));",
+    'process.exitCode = 1;'
+  ].join('\n'));
+  const firstTemp = path.join(os.tmpdir(), 'TestFoo1234567', '001');
+  const secondTemp = path.join(os.tmpdir(), 'TestFoo7654321', '001');
+  put(r.cwd, '.kodforge/value', firstTemp + ' token=fixture-expired');
+  r.advance('commands', 'set', 'test', 'node diagnostic.js');
+  okay(r.check('--baseline'));
+  put(r.cwd, '.kodforge/value', secondTemp + ' token=fixture-expired');
+  refused(r.check('test', '--rerun'), /fixture-expired/);
+  put(r.cwd, '.kodforge/value', secondTemp + ' token=fixture-invalid');
+  refused(r.check('test', '--rerun'), /fixture-invalid/);
+  const rows = core.readJsonl(path.join(r.cwd, '.kodforge/test-runs.jsonl'));
+  const baseline = core.readState(r.cwd).baseline.test;
+  assert.deepEqual(rows[2].signature, rows[1].signature);
+  assert.ok(rows[1].signature.some(line => line.includes(secondTemp)));
+  assert.ok(rows[1].tail.includes(secondTemp));
+  assert.equal(core.newFailureLines(rows[0], baseline), 0);
+  assert.equal(core.newFailureLines(rows[1], baseline), 0);
+  assert.equal(core.newFailureLines(rows[2], baseline), 1);
+  assert.doesNotMatch(JSON.stringify({ rows, baseline }), /fixture-(?:expired|invalid)/);
+  const fixture = id => core.failureSignature('--- FAIL: TestFoo\n    foo_test.go:12: ' +
+    path.join(os.tmpdir(), 'fixtures', 'TestCase' + id, '001', 'input'));
+  assert.notDeepEqual(fixture(1), fixture(2));
 });
 
 test('configurable test paths protect multi-stack tests in tests and implement phases', () => {
@@ -1803,6 +1943,11 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
   const config = core.loadConfig(r.cwd);
   for (const line of [
     '--- FAIL: TestAdd (0.00s)',
+    'FAIL example.com/pkg 0.10s',
+    './main.go:12:3: undefined: thing',
+    'vet: ./main.go:12:3: unreachable code',
+    'pkg/check.go:14:8: avoid this pattern (revive)',
+    'pkg/check.go:14:8: unnecessary assignment (SA4006)',
     'error[E0308]: mismatched types',
     "thread 'main' panicked at src/lib.rs:3:5",
     '[ERROR] FooTest.bar:12 expected',
@@ -1810,6 +1955,10 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     'BROKEN custom diagnostic'
   ]) assert.ok(core.failureLine(line, config), line);
   const rustFailure = "thread 'main' panicked at src/lib.rs:3:5";
+  assert.equal(core.failureLine('./main.go:12:3: undefined: thing', config),
+    core.failureLine('./main.go:40:8: undefined: thing', config));
+  assert.equal(core.failureLine('FAIL example.com/pkg 0.10s', config),
+    core.failureLine('FAIL example.com/pkg 1.21s', config));
   assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
     core.failureLine("thread 'main' (678) panicked at src/lib.rs:3:5", config));
   assert.equal(core.failureLine("thread 'main' (12345) panicked at src/lib.rs:3:5", config),
@@ -1818,8 +1967,25 @@ test('failure-line detection handles Go, Rust, JVM and configurable patterns', (
     '==== 1 failed, 2 passed in 0.12s ====',
     '================ short test summary info ================',
     'ok  example.com/pkg 0.01s',
+    '    foo_test.go:12: ordinary output from a passing Go test',
+    '\tfoo_test.go:13: expected error: fixture log output',
     '[ERROR] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0'
   ]) assert.equal(core.failureLine(line, config), '', line);
+  const verbose = [
+    '=== RUN   TestFailing',
+    '--- FAIL: TestFailing (0.00s)',
+    '    foo_test.go:12: got wrong value',
+    '    --- PASS: TestFailing/subtest (0.00s)',
+    '        foo_test.go:14: ordinary subtest log',
+    '=== RUN   TestPassing',
+    '--- PASS: TestPassing (0.00s)',
+    '    foo_test.go:20: ordinary passing test log',
+    'FAIL example.com/pkg 0.01s'
+  ].join('\n');
+  const baseline = { signature: core.failureSignature(verbose, config) };
+  assert.ok(baseline.signature.includes('foo_test.go: got wrong value'));
+  assert.ok(!baseline.signature.some(line => line.includes('ordinary')));
+  assert.equal(core.newFailureLines({ signature: core.failureSignature(verbose.replace('wrong value', 'different value'), config) }, baseline), 1);
 });
 
 test('dependency policy is off by default and supports workflow or always scope', () => {
@@ -1851,6 +2017,8 @@ test('dependency policy checks allowed names, effective registry, foreign flags 
   allowed(run('npm i good@1.2 @scope/thing'));
   put(r.cwd, '.npmrc', '# registry=https://packages.codeartifact.example/npm/\n@scope:registry=https://packages.codeartifact.example/npm/\n');
   denied(run('npm ci'));
+  allowed(run('npm ci --help'));
+  allowed(run('npm ls --registry=https://outside.example'));
   put(r.cwd, '.npmrc', 'registry=https://packages.codeartifact.example/npm/\n');
   allowed(run('npm ci'));
   denied(run('npm add good --registry=https://outside.example'));

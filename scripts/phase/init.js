@@ -25,21 +25,22 @@ function ignoreWorkflow(root) {
 }
 
 function init([feature, ...args]) {
-  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: PHASE init <feature> [--story KEY] [--light] [--bugfix] [--greenfield] [--auto]');
+  if (!feature?.trim() || feature.startsWith('--')) fail('Usage: PHASE init <feature> [--story KEY] [--light] [--bugfix] [--greenfield] [--interactive]');
   let story = '';
   let light = false;
   let bugfix = false;
   let greenfield = false;
-  let auto = false;
+  let auto = true;
   while (args.length) {
     const option = args.shift();
     if (option === '--light') light = true;
     else if (option === '--bugfix') bugfix = true;
     else if (option === '--greenfield') greenfield = true;
     else if (option === '--auto') auto = true;
+    else if (option === '--interactive' || option === '--no-auto') auto = false;
     else if (option === '--story' && storyKey.test(args[0] || '')) story = args.shift().toUpperCase();
     else if (option === '--story') fail('Invalid Jira story key; use --story with a key such as TEAM-42.');
-    else fail('Unknown option: ' + option + '. Use --story, --light, --bugfix, --greenfield or --auto.');
+    else fail('Unknown option: ' + option + '. Use --story, --light, --bugfix, --greenfield, --auto, --interactive or --no-auto.');
   }
   if (light && bugfix) fail('--bugfix and --light cannot be used together; use only one.');
   if (greenfield && bugfix) fail('--greenfield and --bugfix cannot be used together; use --greenfield without --bugfix.');

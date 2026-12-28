@@ -8,16 +8,29 @@ const { context } = require('./phase/gates');
 const { simpleCommands, skipOptions, isShell, deny, hook } = require('./shell');
 
 const gitOptions = ['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix'];
-function gitProblem(args, phase) {
+function gitProblem(args) {
   const index = skipOptions(args, gitOptions);
   const [verb, ...rest] = args.slice(index);
   const opts = rest.slice(0, rest.includes('--') ? rest.indexOf('--') : rest.length);
   if (verb === 'push') return 'git push is not allowed; ask the developer to push outside the active workflow.';
   if (verb === 'stash' && !['list', 'show'].includes(rest[0])) return 'git stash is not allowed; keep the changes in the working tree or ask the developer to handle stashing outside Claude.';
-  if (verb === 'commit' && phase !== 'final') return 'git commit is allowed only in final, after developer approval; finish the workflow and get approval before committing.';
   if (verb === 'add' && (opts.some(arg => /^--all(?:$|=)|^-[^-]*[Au]/.test(arg)) || rest.some(arg => /^\.\/?$/.test(arg)))) {
     return 'Stage intended files by explicit name, not a bulk git add.';
   }
+}
+function readOnlyGit(verb, args) {
+  return ['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'cat-file'].includes(verb) ||
+    verb === 'branch' && (args.length === 0 || args.every(arg => ['--list', '--show-current', '-a', '-r', '-v', '-vv'].includes(arg))) ||
+    verb === 'remote' && (args.length === 0 || args.length === 1 && ['-v', '--verbose'].includes(args[0]) ||
+      args[0] === 'get-url') ||
+    verb === 'config' && /^--(?:get(?:-all|-regexp|-urlmatch)?|list)$/.test(args[0] || '');
+}
+function containsCredentials(rel, content) {
+  if (rel.toLowerCase() === '.kodforge/state.json') {
+    const state = JSON.parse(content);
+    return JSON.stringify(c.redact(state)) !== JSON.stringify(state);
+  }
+  return c.redact(content) !== content;
 }
 function stagedCommitOnly(args, end, env) {
   if (Object.keys(env).some(key => /^GIT_/i.test(key))) return false;
@@ -105,13 +118,14 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
   }
   const command = input.command || '';
   let commandCwd = cwd;
-  for (const { name, args, redirects, env } of simpleCommands(command, tool === 'PowerShell')) {
+  const commands = simpleCommands(command, tool === 'PowerShell');
+  for (const { name, args, redirects, env } of commands) {
     if (/^(?:cd|chdir|pushd|set-location)$/.test(name) && args[0]) {
       const target = path.resolve(commandCwd, args[0]);
       commandCwd = target;
     }
     if (name === 'git') {
-      const problem = gitProblem(args, phase);
+      const problem = gitProblem(args);
       if (problem) return deny(phase + ': ' + problem);
       const end = skipOptions(args, gitOptions);
       let gitCwd = commandCwd;
@@ -124,14 +138,32 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
       if (explicitTree.some(value => known(owner(gitCwd, value)) !== repo) || explicitTree.length && !repo) {
         return deny('Explicit Git directory or work tree must belong to the selected approved repository.');
       }
-      if (!repo && !['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files'].includes(args[end])) {
+      const verb = args[end];
+      if (!repo && !readOnlyGit(verb, args.slice(end + 1))) {
         return deny('Git repository is not listed in the approved plan: ' + gitCwd);
       }
-      if (args[end] === 'commit' && !state.auto) {
+      if (verb === 'commit') {
+        const staged = c.git(repo.root, ['diff', '--cached', '--name-only', '--no-renames', '--ignore-submodules=none', '-z'])?.split('\0').filter(Boolean);
+        if (phase !== 'final' || staged?.length && staged.every(c.isRecordedPath)) {
+          if (commands.length !== 1 || redirects.length || !stagedCommitOnly(args, end, env) ||
+              !staged?.length || !staged.every(c.isRecordedPath)) {
+            return deny('Outside final, commit only explicitly staged recorded content in a standalone git commit -m command.');
+          }
+          for (const rel of staged) {
+            const content = c.git(repo.root, ['show', ':' + rel]);
+            const mode = c.git(repo.root, ['ls-files', '--stage', '--', ':(literal)' + rel]) || '';
+            if (mode && (!/^100(?:644|755) /.test(mode) || content === null || containsCredentials(rel, content))) {
+              return deny('Staged workflow content is not a regular file or appears to contain credentials: ' + rel);
+            }
+          }
+          continue;
+        }
+      }
+      if (verb === 'commit' && !state.auto) {
         const issues = context(root, state).finalCheckProblems();
         if (issues.length) return deny(issues.join('\n'));
       }
-      if (args[end] === 'commit' && state.auto) {
+      if (verb === 'commit' && state.auto) {
         if (!stagedCommitOnly(args, end, env)) {
           return deny('Auto commit accepts message options only; stage intended files first, then use git commit -m "<message>".');
         }

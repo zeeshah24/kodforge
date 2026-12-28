@@ -3,6 +3,7 @@
 const { spawn } = require('node:child_process');
 const c = require('./core');
 const ws = require('./workspace');
+const { privateKeyStart, privateKeyEnd } = require('./redact');
 
 c.main(async () => {
   const args = process.argv.slice(2);
@@ -46,8 +47,9 @@ c.main(async () => {
   if (fingerprint && !baseline && !rerun && state.phase !== 'tests') {
     const previous = c.readJsonl(log);
     const lastOther = isTest(label) && previous.findLast(row => !isTest(row.label) && !row.reusedFrom);
-    cached = previous.findLast(row => row.label === label && row.command === command &&
+    cached = previous.findLast(row => row.label === label && c.sameCommand(row, command, true) &&
       row.fingerprint === fingerprint && !row.baseline &&
+      (!row.exitCode || Array.isArray(row.signatureKeys)) &&
       (!isTest(label) || !!generated && row.generatedInputs === generated) &&
       (!lastOther || (row.reusedFrom || row.ts) > lastOther.ts) &&
       (!finalStart || row.phase === 'final' && row.ts >= finalStart));
@@ -60,27 +62,40 @@ c.main(async () => {
     return;
   }
   const redContext = state.phase === 'tests' && (label === 'cmd:test' || !test) ? {
-    requirements: c.requirementSnapshot(root),
+    requirementKeys: c.requirementKeys(root),
     testFiles: ws.harness(root, state, config, { includeTests: true })
   } : {};
   let tail = '';
   const failureLines = [];
+  const sortFailures = () => failureLines.sort((a, b) => a.raw < b.raw ? -1 : a.raw > b.raw ? 1 : 0);
   function stream(readable, writable) {
     readable.setEncoding('utf8');
     let pending = '';
-    const collect = line => {
-      const failure = c.failureLine(line, config);
-      if (failure) {
-        failureLines.push(failure);
-        if (failureLines.length > 2000) failureLines.sort().splice(1000);
+    let privateKey = false;
+    const goFailed = c.goTestFailureContext();
+    const collect = (line, newline = '') => {
+      if (privateKey) {
+        const end = privateKeyEnd.exec(line);
+        if (!end) return;
+        line = line.slice(end.index + end[0].length);
+        privateKey = false;
+      }
+      const begin = privateKeyStart.exec(line);
+      if (begin && !privateKeyEnd.test(line.slice(begin.index))) privateKey = true;
+      const failedTest = goFailed(line);
+      const raw = c.failureLine(line, config, Infinity, failedTest, true);
+      line = c.redact(line);
+      tail = (tail + line + newline).slice(-3000);
+      if (raw) {
+        failureLines.push({ raw, display: c.failureLine(line, config, 240, failedTest) || '[REDACTED]' });
+        if (failureLines.length > 2000) sortFailures().splice(1000);
       }
     };
     readable.on('data', data => {
       writable.write(data);
-      tail = (tail + data).slice(-3000);
       const lines = (pending + data).split(/\r?\n/);
       pending = lines.pop();
-      for (const line of lines) collect(line);
+      for (const line of lines) collect(line, '\n');
     });
     readable.on('end', () => collect(pending));
   }
@@ -95,18 +110,21 @@ c.main(async () => {
     });
     if (result && !exitCode) exitCode = result;
   }
-  const signature = failureLines.sort().slice(0, 1000);
+  const failures = sortFailures().slice(0, 1000);
+  const signature = failures.map(failure => failure.display);
+  const signatureKeys = failures.map(failure => c.commandKey(failure.raw));
   const latest = c.readState(root);
   if (latest.history[0].ts !== state.history[0].ts) throw new Error('Workflow changed while the command ran; results were not recorded.');
   c.appendJsonl(log, {
-    ts, phase: state.phase, label, note, cwd: root, command, exitCode, signature, tail,
+    ts, phase: state.phase, label, note, cwd: root, command, commandKey: c.commandKey(command),
+    normalizedCommandKey: c.commandKey(normalized), exitCode, signature, signatureKeys, tail,
     ...(baseline ? { baseline } : {}),
     ...(generated && generated === ws.generatedInputsFingerprint(root, latest, config) ? { generatedInputs: generated } : {}),
     ...(fingerprint && fingerprint === ws.fingerprint(root, latest, config, true) ? { fingerprint } : {}),
     ...(exitCode ? redContext : {})
   });
   if (baseline && latest.commands[exact] === state.commands[exact]) {
-    latest.baseline[exact] = { command, exitCode, signature, ts };
+    latest.baseline[exact] = { command: c.redact(command), exitCode, signature, signatureKeys, ts };
     c.writeState(root, latest);
   }
   process.exitCode = exitCode;

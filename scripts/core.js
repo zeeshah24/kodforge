@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { createHash } = require('node:crypto');
@@ -31,6 +32,11 @@ function loadConfig(root) {
   return fs.existsSync(file) ? merge(defaults, JSON.parse(fs.readFileSync(file, 'utf8'))) : defaults;
 }
 const isWorkflow = rel => /^(?:\.kodforge|\.kodforge-[^/]*)\//i.test(rel);
+const isRecordedPlan = rel => /^docs\/plans\/.+\.md$/i.test(rel);
+const isRecordedPath = rel => isRecordedPlan(rel) ||
+  /^\.kodforge\/(?:state\.json|requirements\.md|report-[a-z0-9_-]+-v\d+\.md)$/i.test(rel);
+const recordedPlanCommitted = (root, rel, before, after) => isRecordedPlan(rel) && Object.hasOwn(before, rel) &&
+  !Object.hasOwn(after, rel) && before[rel] === (git(root, ['rev-parse', '--verify', 'HEAD:' + rel])?.trim() || 'DELETED');
 const isDocs = rel => /^(?:docs\/)|\.md$/i.test(rel);
 const isManifest = rel => /(?:^|\/)(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|[^/]+\.csproj|Directory\.(?:Build|Packages)\.props|packages\.lock\.json|packages\.config|pyproject\.toml|requirements[^/]*\.txt|poetry\.lock|uv\.lock|go\.(?:mod|sum)|Cargo\.(?:toml|lock)|pom\.xml|build\.gradle(?:\.kts)?|gradle\.lockfile)$/i.test(rel);
 const protectedPath = rel => /(?:^|\/)\.claude\/(?:settings[^/]*\.json(?:$|\/)|hooks(?:$|\/))/i.test(rel)
@@ -78,6 +84,7 @@ function phaseExitPaths(root, state, config, before, after) {
   const committedInFinal = state.phase === 'final' && state.finalHead !== git(root, ['rev-parse', 'HEAD'])?.trim();
   return changedBetween(before, after).filter(rel => {
     if (isWorkflow(rel) || rel === 'kodforge.config.json') return false;
+    if (recordedPlanCommitted(root, rel, before, after)) return false;
     if (!Object.hasOwn(after, rel) && fs.existsSync(path.join(root, rel)) &&
         matchesAny(rel, config.ignoreUntracked || [], '') &&
         git(root, ['ls-files', '--error-unmatch', '--', ':(literal)' + rel]) === null) return false;
@@ -173,27 +180,61 @@ function requirementSnapshot(root) {
   return requirements;
 }
 const requirementIds = root => Object.keys(requirementSnapshot(root)).sort();
+const requirementKeys = root => Object.fromEntries(Object.entries(requirementSnapshot(root))
+  .map(([id, text]) => [id, lib.commandKey(JSON.stringify(text))]));
 const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.kind === 'ask' && entry.ts >= ts && (!phase || entry.phase === phase));
 function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
 }
-function failureLine(line, config = defaults) {
-  const clean = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '').trim();
+const withoutAnsi = line => line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
+const pathSeparator = process.platform === 'win32' ? '[/\\\\]' : '/';
+const tempRoot = path.resolve(os.tmpdir()).replace(/[\\/]$/, '').split(path.sep)
+  .map(part => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')).join(pathSeparator);
+const goTempPath = new RegExp('(^|[\\s"\\x27=(])(' + tempRoot +
+  pathSeparator + '(?:Test|Benchmark|Fuzz|Example)[^\\\\/\\s"\\x27<>:]*?)\\d+(?=' +
+  pathSeparator + '\\d{3}(?:$|[\\\\/\\s"\\x27),:]))',
+  process.platform === 'win32' ? 'gi' : 'g');
+function goTestFailureContext() {
+  const tests = [];
+  return line => {
+    const plain = withoutAnsi(line);
+    if (!plain.trim()) return false;
+    const indent = /^\s*/.exec(plain)[0].length;
+    const marker = /^\s*--- (FAIL|PASS|SKIP):/.exec(plain);
+    if (/^\s*=== /.test(plain)) tests.length = 0;
+    while (tests.length && indent <= tests.at(-1).indent) tests.pop();
+    if (marker) tests.push({ indent, failed: marker[1] === 'FAIL' });
+    return tests.at(-1)?.failed === true;
+  };
+}
+function failureLine(line, config = defaults, limit = 240, goFailed = false, stableGoPaths = false) {
+  const plain = withoutAnsi(line);
+  let clean = plain.trim();
+  const goLocation = /^(?:vet:\s+)?[^\s][^\r\n]*\.go:\d+(?::\d+)?:\s+\S/i;
+  if (!goFailed && /^\s/.test(plain) && goLocation.test(clean)) return '';
   if (matchesPatterns(clean, config.failurePatterns?.ignore) ||
       /^(?:Test (?:Files|Suites|Summary)|Tests:|Failed!|Passed!|Total tests:|Build FAILED\.|\d+\s+(?:failed|passing|passed|errors?)\b|#\s*(?:fail|pass)\b|=+.*\b\d+\s+(?:failed|passed)\b.*=+|=+.*short test summary info.*=+|ok\s+\S+\s+\S+(?:\s+.*)?|(?:\[ERROR\]\s*)?Tests run:\s*\d+,\s*Failures:\s*\d+.*)$/i.test(clean)) return '';
   if (!/\berror\s+(?:TS|CS)\d+|\berror\[E\d+\]|\bpanic:|\bpanicked at\b|\[ERROR\]|\bFAIL\b|AssertionError|\b\w*Error:|\bfailed\b|[✗×]/i.test(clean) &&
+      !goLocation.test(clean) &&
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
+  if (goFailed && stableGoPaths && goLocation.test(clean)) {
+    clean = clean.replace(goTempPath, '$1$2<temp>');
+  }
   return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
-    .replace(/\s+/g, ' ').trim().slice(0, 240);
+    .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
-const failureSignature = (output, config = defaults) => output.split(/\r?\n/).map(line => failureLine(line, config)).filter(Boolean).sort().slice(0, 1000);
+function failureSignature(output, config = defaults) {
+  const goFailed = goTestFailureContext();
+  return output.split(/\r?\n/).map(line => failureLine(line, config, 240, goFailed(line), true)).filter(Boolean).sort().slice(0, 1000);
+}
 function newFailureLines(run, baseline) {
   if (!baseline) return run.signature.length;
+  const useKeys = Array.isArray(run.signatureKeys) && Array.isArray(baseline.signatureKeys);
   const counts = new Map();
-  for (const line of baseline.signature) counts.set(line, (counts.get(line) || 0) + 1);
+  for (const line of useKeys ? baseline.signatureKeys : baseline.signature) counts.set(line, (counts.get(line) || 0) + 1);
   let added = 0;
-  for (const line of run.signature) {
+  for (const line of useKeys ? run.signatureKeys : run.signature) {
     const remaining = counts.get(line) || 0;
     if (remaining) counts.set(line, remaining - 1);
     else added++;
@@ -423,9 +464,9 @@ function testHarness(root, state, config = defaults, { includeTests = false } = 
   return hashes;
 }
 
-module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs,
+module.exports = Object.assign({}, lib, { loadConfig, pluginVersion, commandNames, git, repoRoot, isWorkflow, isDocs, isRecordedPath, recordedPlanCommitted,
   isManifest, protectedPath, phaseAllows, nextAllowedPhase, snapshot, saveSnapshot, loadSnapshot, changedBetween, phaseExitPaths, codeFingerprint, scopeFiles,
-  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, askedSince,
-  failureLine, failureSignature, newFailureLines, redProblem,
+  diffLines, appendActivity, readActivity, resultText, parseVerification, approvalHashes, requirementSnapshot, requirementIds, requirementKeys, askedSince,
+  failureLine, failureSignature, goTestFailureContext, newFailureLines, redProblem,
   judgeCommandRun, lockfileViolations, packageApproved, registryMatches, enteredAt, effectiveEnter, globToRe, matchesAny,
   isTestPath, addedSkipMarkers, testHarness });

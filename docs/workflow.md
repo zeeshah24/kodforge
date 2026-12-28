@@ -36,11 +36,13 @@ You can always go back to an earlier phase. To skip manually, the phase must be 
 
 ## Auto mode and additional repositories
 
-`--auto` needs an explicit developer plan approval. That approval covers local commits, not pushes. There is no separate “continue” message or commit question. Deterministic checks still apply, and the workflow pauses for security risk, scope or requirement changes, the configured budget cap, or repeated implementation failures. Combining `--auto` and `--bugfix` starts on standard so approval cannot be skipped.
+Auto mode is the default and needs an explicit developer plan approval. That approval covers local commits, not pushes. There is no separate “continue” message or commit question. Deterministic checks still apply, and the workflow pauses for security risk, scope or requirement changes, the configured budget cap, or repeated implementation failures. Passing `--interactive` (or `--no-auto`) restores separate continuation and commit prompts. In auto mode, `--bugfix` starts on standard so approval cannot be skipped.
 
 List writable paths and narrow globs under `## Write scope` in auto plans. For any track with a plan, list additional local Git roots under `## Additional repositories` as Markdown bullets relative to the primary root, e.g. `- ../shared`. List extra-repo scope entries with that same prefix, e.g. `- ../shared/src/client.js`. Kodforge freezes the list on approval, includes those changes in phase and review evidence, and refuses identifiable writes to unlisted repositories. Keep tool cwd at the primary root; use `git -C` for extra repositories. Shell checks aren't a filesystem sandbox.
 
 An auto commit can update an approved submodule pin only when every file changed from the workflow-base pin is in the plan's write scope. List each affected nested submodule as an additional repository; scope can name just the leaf files.
+
+In any phase, a standalone message-only commit can contain explicitly staged Markdown plans under `docs/plans/` and recorded state, requirements, or versioned reports under `.kodforge/`. This does not authorize editing protected files or committing raw logs. Keep workflow artifacts local unless the developer explicitly wants them versioned.
 
 During implementation use `CHECK --related`; it selects commands only if developer-configured mappings cover the changed paths. Otherwise it runs the full test suite. Identical checks reuse their recorded result, including failures. Test reuse also requires unchanged ignored/generated inputs and no intervening non-test check. If those inputs are too large to fingerprint or cannot be read, tests run again. Use `CHECK --rerun` to force a new execution. The final check always selects the configured full suite and reuses only a matching run from that final phase.
 
