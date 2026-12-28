@@ -1855,6 +1855,23 @@ test('persisted Bash, activity and check evidence redact credentials without bre
   assert.equal(core.redact(pem), '[REDACTED]');
 });
 
+test('redacted failure diagnostics still distinguish changes from the baseline', () => {
+  const r = repo();
+  r.init();
+  put(r.cwd, 'diagnostic.js', "console.error('Error: token=' + require('fs').readFileSync('.kodforge/value', 'utf8')); process.exitCode = 1;");
+  put(r.cwd, '.kodforge/value', 'fixture-expired');
+  r.advance('commands', 'set', 'test', 'node diagnostic.js');
+  okay(r.check('--baseline'));
+  put(r.cwd, '.kodforge/value', 'fixture-invalid');
+  refused(r.check('test', '--rerun'), /fixture-invalid/);
+  const rows = core.readJsonl(path.join(r.cwd, '.kodforge/test-runs.jsonl'));
+  const baseline = core.readState(r.cwd).baseline.test;
+  assert.deepEqual(rows[1].signature, baseline.signature);
+  assert.equal(core.newFailureLines(rows[0], baseline), 0);
+  assert.equal(core.newFailureLines(rows[1], baseline), 1);
+  assert.doesNotMatch(JSON.stringify({ rows, baseline }), /fixture-(?:expired|invalid)/);
+});
+
 test('configurable test paths protect multi-stack tests in tests and implement phases', () => {
   const r = repo();
   r.toTests();

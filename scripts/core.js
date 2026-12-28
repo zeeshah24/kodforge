@@ -183,7 +183,7 @@ const askedSince = (root, ts, phase) => readActivity(root).some(entry => entry.k
 function matchesPatterns(line, patterns = []) {
   return patterns.some(pattern => new RegExp(pattern, 'i').test(line));
 }
-function failureLine(line, config = defaults) {
+function failureLine(line, config = defaults, limit = 240) {
   const plain = line.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, '');
   const clean = plain.trim();
   const goLocation = /^(?:vet:\s+)?[^\s][^\r\n]*\.go:\d+(?::\d+)?:\s+\S/i;
@@ -195,15 +195,16 @@ function failureLine(line, config = defaults) {
       !matchesPatterns(clean, config.failurePatterns?.include)) return '';
   return clean.replace(/(\bthread\s+'[^']+')\s+\(\d+\)/g, '$1')
     .replace(/\(\d+,\s*\d+(?:,\s*\d+){0,2}\)|:\d+(?::\d+)?(?=[:\s)]|$)|\b\d+(?:\.\d+)?\s*(?:ms|seconds?|s)\b/gi, '')
-    .replace(/\s+/g, ' ').trim().slice(0, 240);
+    .replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 const failureSignature = (output, config = defaults) => output.split(/\r?\n/).map(line => failureLine(line, config)).filter(Boolean).sort().slice(0, 1000);
 function newFailureLines(run, baseline) {
   if (!baseline) return run.signature.length;
+  const useKeys = Array.isArray(run.signatureKeys) && Array.isArray(baseline.signatureKeys);
   const counts = new Map();
-  for (const line of baseline.signature) counts.set(line, (counts.get(line) || 0) + 1);
+  for (const line of useKeys ? baseline.signatureKeys : baseline.signature) counts.set(line, (counts.get(line) || 0) + 1);
   let added = 0;
-  for (const line of run.signature) {
+  for (const line of useKeys ? run.signatureKeys : run.signature) {
     const remaining = counts.get(line) || 0;
     if (remaining) counts.set(line, remaining - 1);
     else added++;

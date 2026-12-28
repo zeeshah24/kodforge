@@ -49,6 +49,7 @@ c.main(async () => {
     const lastOther = isTest(label) && previous.findLast(row => !isTest(row.label) && !row.reusedFrom);
     cached = previous.findLast(row => row.label === label && c.sameCommand(row, command, true) &&
       row.fingerprint === fingerprint && !row.baseline &&
+      (!row.exitCode || Array.isArray(row.signatureKeys)) &&
       (!isTest(label) || !!generated && row.generatedInputs === generated) &&
       (!lastOther || (row.reusedFrom || row.ts) > lastOther.ts) &&
       (!finalStart || row.phase === 'final' && row.ts >= finalStart));
@@ -66,6 +67,7 @@ c.main(async () => {
   } : {};
   let tail = '';
   const failureLines = [];
+  const sortFailures = () => failureLines.sort((a, b) => a.raw < b.raw ? -1 : a.raw > b.raw ? 1 : 0);
   function stream(readable, writable) {
     readable.setEncoding('utf8');
     let pending = '';
@@ -79,12 +81,12 @@ c.main(async () => {
       }
       const begin = privateKeyStart.exec(line);
       if (begin && !privateKeyEnd.test(line.slice(begin.index))) privateKey = true;
+      const raw = c.failureLine(line, config, Infinity);
       line = c.redact(line);
       tail = (tail + line + newline).slice(-3000);
-      const failure = c.failureLine(line, config);
-      if (failure) {
-        failureLines.push(failure);
-        if (failureLines.length > 2000) failureLines.sort().splice(1000);
+      if (raw) {
+        failureLines.push({ raw, display: c.failureLine(line, config) || '[REDACTED]' });
+        if (failureLines.length > 2000) sortFailures().splice(1000);
       }
     };
     readable.on('data', data => {
@@ -106,19 +108,21 @@ c.main(async () => {
     });
     if (result && !exitCode) exitCode = result;
   }
-  const signature = failureLines.sort().slice(0, 1000);
+  const failures = sortFailures().slice(0, 1000);
+  const signature = failures.map(failure => failure.display);
+  const signatureKeys = failures.map(failure => c.commandKey(failure.raw));
   const latest = c.readState(root);
   if (latest.history[0].ts !== state.history[0].ts) throw new Error('Workflow changed while the command ran; results were not recorded.');
   c.appendJsonl(log, {
     ts, phase: state.phase, label, note, cwd: root, command, commandKey: c.commandKey(command),
-    normalizedCommandKey: c.commandKey(normalized), exitCode, signature, tail,
+    normalizedCommandKey: c.commandKey(normalized), exitCode, signature, signatureKeys, tail,
     ...(baseline ? { baseline } : {}),
     ...(generated && generated === ws.generatedInputsFingerprint(root, latest, config) ? { generatedInputs: generated } : {}),
     ...(fingerprint && fingerprint === ws.fingerprint(root, latest, config, true) ? { fingerprint } : {}),
     ...(exitCode ? redContext : {})
   });
   if (baseline && latest.commands[exact] === state.commands[exact]) {
-    latest.baseline[exact] = { command: c.redact(command), exitCode, signature, ts };
+    latest.baseline[exact] = { command: c.redact(command), exitCode, signature, signatureKeys, ts };
     c.writeState(root, latest);
   }
   process.exitCode = exitCode;
