@@ -7,14 +7,17 @@ const secret = '(?:[\\w.-]*[_-])?(?:password|passwd|pwd|passphrase|token|api[_-]
 const value = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;,}"']+/.source;
 const assignment = new RegExp('(?<![\\w.-])(["\\x27]?' + secret + '["\\x27]?\\s*(?:=|:)\\s*)(' + value + ')', 'gi');
 const flag = new RegExp('((?:^|\\s)--' + secret + '\\s+)(' + value + ')', 'gi');
-const basicUser = /(^|\s)((?:-u(?:[ \t]+|(?=[^\s-]))|--(?:proxy-)?user(?:[ \t]+|=)))(?:"[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s"'\\:]+:[^\s"'\\]+)/g;
+const basicUser = /(^|\s)((?:-u(?:[ \t]+|(?=[^\s-]))|--(?:proxy-)?user(?:[ \t]+|=)))("[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s"'\\:]+:[^\s"'\\]+)/g;
+const dockerUser = /\bdocker(?:\.exe)?\s+(?:run|exec|create)\b[^;&|\r\n]*$/i;
 function redactText(input) {
   return input
     .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, hidden)
     .replace(/((?:proxy-)?authorization["']?\s*:\s*)(?:"[^"]*"|'[^']*'|(?:(?:Bearer|Basic|Digest|Token)\s+)?[^\s,;}"']+)/gi,
       (_, prefix) => prefix + hidden)
     .replace(/((?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?):\/\/[^/\s:@]+:)[^@\s/]+@/gi, '$1' + hidden + '@')
-    .replace(basicUser, '$1$2' + hidden)
+    .replace(basicUser, (match, space, option, credentials, offset, text) =>
+      /^\d+:\d+$/.test(credentials.replace(/^["']|["']$/g, '')) && dockerUser.test(text.slice(0, offset))
+        ? match : space + option + hidden)
     .replace(assignment, (_, prefix, old) => prefix + (/^["']/.test(old) ? old[0] + hidden + old[0] : hidden))
     .replace(flag, (_, prefix) => prefix + hidden)
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|sk-(?:ant-)?[A-Za-z0-9_-]{16,}|(?:AKIA|ASIA)[A-Z0-9]{16}|xox[baprs]-[\w-]{12,})\b/g, hidden);

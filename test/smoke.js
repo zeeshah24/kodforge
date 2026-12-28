@@ -1816,6 +1816,14 @@ test('recorded-only commits are allowed in every phase, without authorizing sour
     r.git('add', '-f', '.kodforge/state.json');
     denied(r.hook('plan-gate', 'Bash', { command }));
   }
+  for (const option of ['--user 1000:1000', '-u "1000:1000"']) {
+    const test = 'docker run ' + option + ' example.test/image';
+    assert.equal(core.redact(test), test);
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test } }));
+    r.git('add', '-f', '.kodforge/state.json');
+    allowed(r.hook('plan-gate', 'Bash', { command }));
+  }
+  assert.match(core.redact('curl -u 1000:1000 https://example.test'), /\[REDACTED\]/);
   fs.writeFileSync(stateFile, JSON.stringify(state));
   r.git('add', '-f', '.kodforge/state.json');
   denied(r.hook('plan-gate', 'Bash', { command: command + ' --amend' }));
