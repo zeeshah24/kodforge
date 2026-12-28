@@ -8,7 +8,10 @@ const value = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s;,}"']+/.source;
 const assignment = new RegExp('(?<![\\w.-])(["\\x27]?' + secret + '["\\x27]?\\s*(?:=|:)\\s*)(' + value + ')', 'gi');
 const flag = new RegExp('((?:^|\\s)--' + secret + '\\s+)(' + value + ')', 'gi');
 const basicUser = /(^|\s)((?:-u(?:[ \t]+|(?=[^\s-]))|--(?:proxy-)?user(?:[ \t]+|=)))("[^"\r\n]*:[^"\r\n]*"|'[^'\r\n]*:[^'\r\n]*'|[^\s"'\\:]+:[^\s"'\\]+)/g;
-const containerOptions = /(?:^|[\s"';&|])(?:docker|podman)(?:\.exe)?[ \t]+(?:run|exec|create)\b([^;&|\r\n]*)$/i;
+const containerExecutable = /(?:docker|podman)(?:\.exe)?/.source;
+const containerOptions = new RegExp(/(?:^|[\s"';&|])/.source + '(?:"(?:[^"\\r\\n]*[\\\\/])?' + containerExecutable +
+  '"|\\x27(?:[^\\x27\\r\\n]*[\\\\/])?' + containerExecutable + '\\x27|(?:[^\\s"\\x27;&|]*[\\\\/])?' +
+  containerExecutable + ')' + /[ \t]+(?:run|exec|create)\b([^;&|\r\n]*)$/.source, 'i');
 function containerUser(option, prefix) {
   if (!/^(?:-u|--user)(?:\s|=|$)/.test(option)) return false;
   const options = containerOptions.exec(prefix)?.[1];
@@ -16,9 +19,9 @@ function containerUser(option, prefix) {
   const args = options.match(/(?:[^ \t"']+|"[^"]*"|'[^']*')+/g) || [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (/^-[ditP]+$|^--(?:rm|interactive|tty|detach|privileged|init|read-only|publish-all)(?:=(?:true|false))?$/.test(arg)) continue;
-    if (!/^(?:-[ewvpl]|--(?:name|env|env-file|workdir|volume|mount|publish|label|network|entrypoint|platform))(?:=|$)/.test(arg)) return false;
-    if (!arg.includes('=') && (!args[++i] || args[i].startsWith('-'))) return false;
+    if (/^--[\w-]+=|^-[ditP]+$|^--(?:rm|interactive|tty|detach|privileged|init|read-only|publish-all)$/.test(arg)) continue;
+    if (!/^(?:-[ewvpl]|--(?:name|env|env-file|workdir|volume|mount|publish|label|network|entrypoint|platform|pull|restart|hostname|memory|cpus|security-opt|userns|add-host))$/.test(arg)) return false;
+    if (!args[++i] || args[i].startsWith('-')) return false;
   }
   return true;
 }

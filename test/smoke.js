@@ -1817,7 +1817,10 @@ test('recorded-only commits are allowed in every phase, without authorizing sour
     denied(r.hook('plan-gate', 'Bash', { command }));
   }
   for (const test of ['docker run --rm --name fixture --user 1000:1000 example.test/image',
-    'podman run -u "1000:1000" example.test/image']) {
+    'podman run -u "1000:1000" example.test/image',
+    '/usr/bin/docker run --pull=always --user 1000:1000 example.test/image',
+    '"/opt/tools with spaces/podman" run --pull always --user 1000:1000 example.test/image',
+    '"C:\\Program Files\\Docker\\docker.exe" run --memory=512m --user 1000:1000 example.test/image']) {
     assert.equal(core.redact(test), test);
     fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test } }));
     r.git('add', '-f', '.kodforge/state.json');
@@ -1826,6 +1829,8 @@ test('recorded-only commits are allowed in every phase, without authorizing sour
   assert.match(core.redact('curl -u 1000:1000 https://example.test'), /\[REDACTED\]/);
   const nested = 'docker run --rm example.test/image curl -u 1234:5678 https://example.test';
   assert.match(core.redact(nested), /curl -u \[REDACTED\]/);
+  assert.equal(core.redact('/usr/bin/docker run --pull=always --user 1000:1000 example.test/image curl -u 1234:5678 https://example.test'),
+    '/usr/bin/docker run --pull=always --user 1000:1000 example.test/image curl -u [REDACTED] https://example.test');
   fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test: nested } }));
   r.git('add', '-f', '.kodforge/state.json');
   denied(r.hook('plan-gate', 'Bash', { command }));
