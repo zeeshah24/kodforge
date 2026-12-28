@@ -1803,6 +1803,19 @@ test('recorded-only commits are allowed in every phase, without authorizing sour
     allowed(r.hook('plan-gate', 'Bash', { command }));
   }
   fs.writeFileSync(stateFile, JSON.stringify(state));
+  const basicCommands = [
+    'curl -u example:fixture-basic-short https://example.test',
+    'curl --user="example:fixture basic quoted" https://example.test',
+    'curl https://example:fixture-basic-url@example.test'
+  ];
+  for (const test of basicCommands) {
+    assert.match(core.redact(test), /\[REDACTED\]/);
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, commands: { test } }));
+    r.git('add', '-f', '.kodforge/state.json');
+    denied(r.hook('plan-gate', 'Bash', { command }));
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  r.git('add', '-f', '.kodforge/state.json');
   denied(r.hook('plan-gate', 'Bash', { command: command + ' --amend' }));
   denied(r.hook('plan-gate', 'Bash', { command: command + ' -- app.js' }));
   put(r.cwd, 'app.js', 'module.exports = true;\n');

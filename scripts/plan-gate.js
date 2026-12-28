@@ -25,6 +25,13 @@ function readOnlyGit(verb, args) {
       args[0] === 'get-url') ||
     verb === 'config' && /^--(?:get(?:-all|-regexp|-urlmatch)?|list)$/.test(args[0] || '');
 }
+function containsCredentials(rel, content) {
+  if (rel.toLowerCase() === '.kodforge/state.json') {
+    const state = JSON.parse(content);
+    return JSON.stringify(c.redact(state)) !== JSON.stringify(state);
+  }
+  return c.redact(content) !== content;
+}
 function stagedCommitOnly(args, end, env) {
   if (Object.keys(env).some(key => /^GIT_/i.test(key))) return false;
   for (let i = 0; i < end; i += 2) if (args[i] !== '-C' || !args[i + 1]) return false;
@@ -145,7 +152,7 @@ hook(({ tool_name: tool, tool_input: input = {} }, cwd, root, state) => {
           for (const rel of staged) {
             const content = c.git(repo.root, ['show', ':' + rel]);
             const mode = c.git(repo.root, ['ls-files', '--stage', '--', ':(literal)' + rel]) || '';
-            if (mode && (!/^100(?:644|755) /.test(mode) || content === null || c.redact(content) !== content)) {
+            if (mode && (!/^100(?:644|755) /.test(mode) || content === null || containsCredentials(rel, content))) {
               return deny('Staged workflow content is not a regular file or appears to contain credentials: ' + rel);
             }
           }
